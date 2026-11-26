@@ -1,25 +1,53 @@
-# AgentOS Next
+# AgentOS Next — 面向高并发多智能体的主机原生资源调度运行时
 
-面向大量 Agent 并发运行的执行系统研究。后续代码、实验与文档在此仓库维护。
+面向宿主机高并发本地工具执行型 AI Agent（真实 **Claude Code CLI `v2.1.310`** + **Linux cgroup v2 `cpuset`/`memory`/`pids`**）的**预测与反馈协同两级运行时调度系统**。
 
-当前整理的是 [Agent trace 录制工具](motivation/trace/README.md)：使用 Claude Code + DeepSeek 录制模型交互，真实执行工具，并记录资源使用；之后可以离线重放模型响应，重新执行真实工具。
+核心解决高并发多 Agent 共部署下的三大系统痛点：
+1. **跨生态并行度盲视（Oversubscription & OOM）**：`ninja` / `cargo` / `go test` / `node --test` / `zstd -T0` / `OpenBLAS` 盲目按宿主机总核数拉满线程，导致内存暴涨、PID 激增与内核 OOM-kill；
+2. **毫秒级轻重翻转与队头阻塞（HOL）**：单 Agent 会话内短交互/I/O 调用与重编译/重测试高频交替，传统容器级静态切核或无语义事后降级（类 Rubik 250ms）无法兼顾尾时延与吞吐；
+3. **LLM 远程思考长空窗（68%–89% 空闲）**：通过网关 `LLM_INFLIGHT` 状态信号实现零迟滞核预算预回收。
+
+---
+
+## 仓库结构
 
 ```text
-motivation/trace/
-  common/        录制、回放、校验、资源观测
-  workloads/     SWE-rebench、BigCodeBench、HotpotQA 适配器与工具
-  tools/         本机环境检查
-  requirements/  负载环境的依赖快照
-  tests/         不调用模型 API 的回归测试
-  trace.py       统一命令入口
+agentos-next/
+├── runtime/                        # 核心两级运行时、生产 CLI、压测基准与 22 项单测/集成测试
+│   ├── models.py                   # 通用云原生 QoS 抽象（默认 auto 零标签 / 可选 lc）+ POSIX times 解析
+│   ├── predictor.py                # 亚毫秒双目标执行前预测 + 复合管线主段签名 + 真 CPU 时间在线自校准
+│   ├── macro_controller.py         # 宏观工作守恒动态核预算 + 公平保底 + LLM_INFLIGHT 零迟滞核回收
+│   ├── scheduler.py                # AdaptiveParallelGate（充裕内存有界处理器共享 + 紧内存水位背压）
+│   ├── parallelism.py              # 跨生态无侵入环境变量 & CLI 并行度对齐
+│   ├── cgroup_manager.py           # 委托 Linux cgroup v2 车道（interactive/fast/heavy）+ 50ms 五维遥测
+│   ├── reactive_fallback.py        # 250ms 进程组兜底降级与用量采样
+│   ├── claude_gateway.py           # 多会话真实 Claude Code HTTP 钩子 + 离线 SSE 回放网关
+│   ├── agentos_cli.py              # 生产级统一 CLI（probe-cpus / gen-config / serve 上游代理与钩子）
+│   ├── bench_*.py                  # 阶梯扩展、固定内存密度、36 路动态突变+消融、28/80/96/160 路多语言压测
+│   ├── out/                        # 规范化实测汇总 JSON 与报告
+│   └── tests/                      # 22 项离线单测 + 真 cgroup v2 + 代理端到端测试
+├── motivation/                     # 动机实证实验（Exp 1–6）与真实大模型轨迹录制器
+│   ├── trace/                      # Claude Code + DeepSeek 录制/回放框架（含 80 题多语言+DevOps 录制器）
+│   └── exp1..exp6/                 # 6 组完整系统动机实验代码、分析与测试
+└── docs/                           # 复现手册、技术评审报告、高清实测图表与汇报 PPT
+    ├── REPRODUCTION.md             # 完整端到端复现指南（环境/单测/录制/全部基准/生产部署）
+    ├── huawei-expert-review-202611/# 技术评审 7 张王牌汇总、硬核 Q&A 与 5 张高清实测图
+    └── group-meeting-20261125/     # 组会汇报 PPT、图表生成脚本与逐页讲稿
 ```
 
-从仓库根目录执行：
+---
+
+## 快速开始
 
 ```bash
-python motivation/trace/trace.py --help
-python motivation/trace/trace.py check
-python motivation/trace/run_tests.py
+# 1. 运行全部 22 项核心单测与真实 cgroup v2 / 上游代理集成测试（~3 秒）
+systemd-run --user --scope --quiet --collect -- python3 -m unittest discover -s runtime/tests -v
+
+# 2. 探测单 NUMA 最空闲 16 个物理核
+python3 runtime/agentos_cli.py probe-cpus --count 16 --numa-node 1
+
+# 3. 30 秒一键现场演示
+bash runtime/demo_live_huawei.sh
 ```
 
-本次只迁入录制相关代码与说明。历史调度实现、实验结果、原始 trace、数据集和虚拟环境不随代码上传；原工作区中的文件保留。
+完整实验复现命令、80 题多语言/DevOps 轨迹录制方法与生产级接入指南请见 **[docs/REPRODUCTION.md](docs/REPRODUCTION.md)**；全部 7 组硬核实测结论（含 8 GiB 无 OOM 并发密度 `>= 2.0×`、36 路类 Rubik 对照与消融、96/160 路 `1.0×` 原始 LLM 等待、80 路零检索及 96 路零标签盲跑）见 **[docs/huawei-expert-review-202611/华为专家技术评审汇报与硬核Q&A.md](docs/huawei-expert-review-202611/华为专家技术评审汇报与硬核Q&A.md)**。
