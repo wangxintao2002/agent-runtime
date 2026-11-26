@@ -10,5 +10,6 @@ motivation/trace/runs/
 motivation/trace/data/
 motivation/trace/cache/
 motivation/trace/local-specs/
+motivation/*/out/
 *.log
 .DS_Store
