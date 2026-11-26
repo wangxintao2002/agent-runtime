@@ -1,0 +1,1970 @@
+{
+  "claude_bin": "/home/wxt/.local/bin/claude",
+  "claude_version": "2.1.310 (Claude Code)",
+  "recording_dir": "/home/wxt/agentos-next/motivation/trace/runs/multilang_devops/dsv41-flash-20261126",
+  "cpus": [
+    32,
+    33,
+    36,
+    37,
+    38,
+    42,
+    46,
+    49,
+    50,
+    51,
+    54,
+    57,
+    59,
+    60,
+    62,
+    63
+  ],
+  "numa_node": 1,
+  "memory_max_gib": 96.0,
+  "n_ml_tasks": 80,
+  "copies": 1,
+  "n_qa_tasks": 16,
+  "repeats": 2,
+  "aggregate": {
+    "baseline_claude_unmanaged": {
+      "repeats": 2,
+      "n_claude_agents": 96,
+      "failed_claude_agents_total": 0,
+      "oom_kills_total": 0,
+      "escapes_total": 0,
+      "retrieval_errors_total": 0,
+      "makespan_s": 75.233,
+      "agent_wall_mean_s": 45.096,
+      "agent_wall_p95_s": 60.416,
+      "agent_wall_by_group_mean_s": {
+        "cpp": 40.453,
+        "devops": 57.916,
+        "go": 50.181,
+        "node": 29.879,
+        "qa": 53.969,
+        "rust": 38.175
+      },
+      "qa_bash_p95_ms": 6730.95,
+      "retrieval_http_p95_ms": 4644.97,
+      "light_bash_p95_ms": 11211.9,
+      "heavy_bash_mean_s": 5.713,
+      "heavy_bash_p95_s": 22.441,
+      "peak_memory_gib": 22.71,
+      "peak_pids": 3864.0,
+      "cpu_psi_some_pct": 77.485,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 3.365,
+      "total_cpu_s": 1053.661,
+      "hook_overhead_p95_ms": 0.027,
+      "predictor_p95_us": 0.0,
+      "reactive_demotions_total": 0,
+      "macro_reconfigs_total": 0,
+      "proactive_llm_reclaims_total": 0,
+      "backpressure_events_total": 0,
+      "online_calibrated_calls_total": 0
+    },
+    "rubik_style_reactive": {
+      "repeats": 2,
+      "n_claude_agents": 96,
+      "failed_claude_agents_total": 0,
+      "oom_kills_total": 0,
+      "escapes_total": 0,
+      "retrieval_errors_total": 0,
+      "makespan_s": 74.915,
+      "agent_wall_mean_s": 45.873,
+      "agent_wall_p95_s": 60.097,
+      "agent_wall_by_group_mean_s": {
+        "cpp": 40.385,
+        "devops": 57.676,
+        "go": 52.296,
+        "node": 30.526,
+        "qa": 52.535,
+        "rust": 41.819
+      },
+      "qa_bash_p95_ms": 5748.9,
+      "retrieval_http_p95_ms": 3838.46,
+      "light_bash_p95_ms": 11399.95,
+      "heavy_bash_mean_s": 6.013,
+      "heavy_bash_p95_s": 24.295,
+      "peak_memory_gib": 21.727,
+      "peak_pids": 3577.0,
+      "cpu_psi_some_pct": 77.65,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 3.745,
+      "total_cpu_s": 1051.387,
+      "hook_overhead_p95_ms": 0.212,
+      "predictor_p95_us": 0.0,
+      "reactive_demotions_total": 248,
+      "macro_reconfigs_total": 252,
+      "proactive_llm_reclaims_total": 15,
+      "backpressure_events_total": 0,
+      "online_calibrated_calls_total": 0
+    },
+    "agentos_claude_managed": {
+      "repeats": 2,
+      "n_claude_agents": 96,
+      "failed_claude_agents_total": 0,
+      "oom_kills_total": 0,
+      "escapes_total": 0,
+      "retrieval_errors_total": 0,
+      "makespan_s": 69.558,
+      "agent_wall_mean_s": 44.821,
+      "agent_wall_p95_s": 57.006,
+      "agent_wall_by_group_mean_s": {
+        "cpp": 44.543,
+        "devops": 50.767,
+        "go": 48.634,
+        "node": 46.014,
+        "qa": 28.295,
+        "rust": 50.67
+      },
+      "qa_bash_p95_ms": 2385.05,
+      "retrieval_http_p95_ms": 1605.57,
+      "light_bash_p95_ms": 10537.35,
+      "heavy_bash_mean_s": 7.094,
+      "heavy_bash_p95_s": 30.283,
+      "peak_memory_gib": 17.37,
+      "peak_pids": 2411.5,
+      "cpu_psi_some_pct": 70.68,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 2.61,
+      "total_cpu_s": 942.861,
+      "hook_overhead_p95_ms": 0.922,
+      "predictor_p95_us": 636.9,
+      "reactive_demotions_total": 47,
+      "macro_reconfigs_total": 463,
+      "proactive_llm_reclaims_total": 8,
+      "backpressure_events_total": 0,
+      "online_calibrated_calls_total": 802
+    }
+  },
+  "trials": [
+    {
+      "suite": "multilang_mem96g",
+      "mode": "baseline_claude_unmanaged",
+      "rep": 0,
+      "n_claude_agents": 96,
+      "failed_claude_agents": 0,
+      "failed_details": [],
+      "makespan_s": 76.769,
+      "agent_wall_mean_s": 45.869,
+      "agent_wall_p95_s": 61.725,
+      "agent_wall_by_group": {
+        "cpp": {
+          "n": 16,
+          "mean_s": 40.596,
+          "p95_s": 51.379
+        },
+        "devops": {
+          "n": 16,
+          "mean_s": 59.238,
+          "p95_s": 62.151
+        },
+        "go": {
+          "n": 16,
+          "mean_s": 52.393,
+          "p95_s": 55.942
+        },
+        "node": {
+          "n": 16,
+          "mean_s": 28.977,
+          "p95_s": 32.73
+        },
+        "qa": {
+          "n": 16,
+          "mean_s": 55.535,
+          "p95_s": 62.476
+        },
+        "rust": {
+          "n": 16,
+          "mean_s": 38.477,
+          "p95_s": 43.04
+        }
+      },
+      "total_tool_calls": 1086,
+      "total_bash_calls": 813,
+      "qa_bash_p50_ms": 1803.8,
+      "qa_bash_p95_ms": 6483.5,
+      "light_bash_p95_ms": 11004.6,
+      "heavy_bash_mean_s": 5.819,
+      "heavy_bash_p95_s": 22.761,
+      "hook_overhead_p50_ms": 0.02,
+      "hook_overhead_p95_ms": 0.027,
+      "predictor_p95_us": 0.0,
+      "retrieval_stats": {
+        "count": 285,
+        "errors": 0,
+        "mean_ms": 1594.03,
+        "p50_ms": 960.17,
+        "p95_ms": 4548.41
+      },
+      "total_cpu_s": 1076.113,
+      "cpu_psi_some_pct": 78.13,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 3.4,
+      "peak_memory_gib": 22.999,
+      "peak_pids": 3748,
+      "oom_kills": 0,
+      "escapes": 0,
+      "reactive_demotions": 0,
+      "macro_reconfigs": 0,
+      "proactive_llm_reclaims": 0,
+      "unknown_script_trace": [],
+      "bash_wall_by_group": {
+        "cpp": {
+          "n": 57,
+          "mean_s": 8.498,
+          "p95_s": 22.918,
+          "exec_mean_s": 8.498,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "devops": {
+          "n": 244,
+          "mean_s": 3.977,
+          "p95_s": 11.166,
+          "exec_mean_s": 3.977,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "go": {
+          "n": 69,
+          "mean_s": 10.784,
+          "p95_s": 37.449,
+          "exec_mean_s": 10.784,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "node": {
+          "n": 69,
+          "mean_s": 4.722,
+          "p95_s": 12.614,
+          "exec_mean_s": 4.721,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "qa": {
+          "n": 285,
+          "mean_s": 2.489,
+          "p95_s": 6.483,
+          "exec_mean_s": 2.489,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "rust": {
+          "n": 89,
+          "mean_s": 5.476,
+          "p95_s": 10.805,
+          "exec_mean_s": 5.476,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        }
+      },
+      "top_slow_bash": [
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 45.64,
+          "wall_s": 45.64,
+          "dem": false,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 44.26,
+          "wall_s": 44.26,
+          "dem": false,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 41.47,
+          "wall_s": 41.47,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 37.94,
+          "wall_s": 37.94,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 37.45,
+          "wall_s": 37.45,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 37.32,
+          "wall_s": 37.32,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 36.3,
+          "wall_s": 36.3,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 35.76,
+          "wall_s": 35.76,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 32.53,
+          "wall_s": 32.53,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 31.79,
+          "wall_s": 31.79,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 30.71,
+          "wall_s": 30.71,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -100"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.54,
+          "wall_s": 29.54,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.16,
+          "wall_s": 29.16,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 28.85,
+          "wall_s": 28.85,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | tail -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 28.42,
+          "wall_s": 28.42,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        }
+      ],
+      "backpressure_events": 0,
+      "memory_max_gib": 96.0,
+      "online_calibrated_calls": 0
+    },
+    {
+      "suite": "multilang_mem96g",
+      "mode": "rubik_style_reactive",
+      "rep": 0,
+      "n_claude_agents": 96,
+      "failed_claude_agents": 0,
+      "failed_details": [],
+      "makespan_s": 73.707,
+      "agent_wall_mean_s": 45.027,
+      "agent_wall_p95_s": 58.613,
+      "agent_wall_by_group": {
+        "cpp": {
+          "n": 16,
+          "mean_s": 40.592,
+          "p95_s": 48.809
+        },
+        "devops": {
+          "n": 16,
+          "mean_s": 56.375,
+          "p95_s": 58.876
+        },
+        "go": {
+          "n": 16,
+          "mean_s": 50.27,
+          "p95_s": 54.677
+        },
+        "node": {
+          "n": 16,
+          "mean_s": 30.257,
+          "p95_s": 36.164
+        },
+        "qa": {
+          "n": 16,
+          "mean_s": 51.587,
+          "p95_s": 59.899
+        },
+        "rust": {
+          "n": 16,
+          "mean_s": 41.082,
+          "p95_s": 45.16
+        }
+      },
+      "total_tool_calls": 1086,
+      "total_bash_calls": 813,
+      "qa_bash_p50_ms": 1880.4,
+      "qa_bash_p95_ms": 5984.6,
+      "light_bash_p95_ms": 11138.9,
+      "heavy_bash_mean_s": 5.833,
+      "heavy_bash_p95_s": 23.958,
+      "hook_overhead_p50_ms": 0.154,
+      "hook_overhead_p95_ms": 0.211,
+      "predictor_p95_us": 0.0,
+      "retrieval_stats": {
+        "count": 285,
+        "errors": 0,
+        "mean_ms": 1427.58,
+        "p50_ms": 1012.93,
+        "p95_ms": 4099.23
+      },
+      "total_cpu_s": 1029.247,
+      "cpu_psi_some_pct": 77.07,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 3.77,
+      "peak_memory_gib": 21.835,
+      "peak_pids": 3598,
+      "oom_kills": 0,
+      "escapes": 0,
+      "reactive_demotions": 133,
+      "macro_reconfigs": 132,
+      "proactive_llm_reclaims": 9,
+      "unknown_script_trace": [],
+      "bash_wall_by_group": {
+        "cpp": {
+          "n": 57,
+          "mean_s": 8.674,
+          "p95_s": 28.298,
+          "exec_mean_s": 8.673,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "devops": {
+          "n": 244,
+          "mean_s": 3.726,
+          "p95_s": 10.937,
+          "exec_mean_s": 3.726,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "go": {
+          "n": 69,
+          "mean_s": 10.323,
+          "p95_s": 36.125,
+          "exec_mean_s": 10.323,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "node": {
+          "n": 69,
+          "mean_s": 5.026,
+          "p95_s": 12.816,
+          "exec_mean_s": 5.026,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "qa": {
+          "n": 285,
+          "mean_s": 2.283,
+          "p95_s": 5.985,
+          "exec_mean_s": 2.283,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "rust": {
+          "n": 89,
+          "mean_s": 6.032,
+          "p95_s": 12.273,
+          "exec_mean_s": 6.031,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        }
+      },
+      "top_slow_bash": [
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 43.99,
+          "wall_s": 43.99,
+          "dem": true,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 41.75,
+          "wall_s": 41.75,
+          "dem": true,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 41.46,
+          "wall_s": 41.46,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 40.97,
+          "wall_s": 40.97,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 36.12,
+          "wall_s": 36.12,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 34.61,
+          "wall_s": 34.61,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 34.41,
+          "wall_s": 34.41,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 33.97,
+          "wall_s": 33.97,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 31.21,
+          "wall_s": 31.21,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.92,
+          "wall_s": 29.92,
+          "dem": true,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.64,
+          "wall_s": 29.64,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "cpp",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.51,
+          "wall_s": 29.51,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.47,
+          "wall_s": 29.47,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1"
+        },
+        {
+          "group": "cpp",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 29.38,
+          "wall_s": 29.38,
+          "dem": true,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "cpp",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 28.3,
+          "wall_s": 28.3,
+          "dem": true,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        }
+      ],
+      "backpressure_events": 0,
+      "memory_max_gib": 96.0,
+      "online_calibrated_calls": 0
+    },
+    {
+      "suite": "multilang_mem96g",
+      "mode": "agentos_claude_managed",
+      "rep": 0,
+      "n_claude_agents": 96,
+      "failed_claude_agents": 0,
+      "failed_details": [],
+      "makespan_s": 70.636,
+      "agent_wall_mean_s": 44.679,
+      "agent_wall_p95_s": 56.344,
+      "agent_wall_by_group": {
+        "cpp": {
+          "n": 16,
+          "mean_s": 45.278,
+          "p95_s": 54.398
+        },
+        "devops": {
+          "n": 16,
+          "mean_s": 50.832,
+          "p95_s": 58.241
+        },
+        "go": {
+          "n": 16,
+          "mean_s": 48.589,
+          "p95_s": 52.776
+        },
+        "node": {
+          "n": 16,
+          "mean_s": 45.539,
+          "p95_s": 52.004
+        },
+        "qa": {
+          "n": 16,
+          "mean_s": 28.263,
+          "p95_s": 37.322
+        },
+        "rust": {
+          "n": 16,
+          "mean_s": 49.573,
+          "p95_s": 56.507
+        }
+      },
+      "total_tool_calls": 1086,
+      "total_bash_calls": 813,
+      "qa_bash_p50_ms": 975.9,
+      "qa_bash_p95_ms": 2367.0,
+      "light_bash_p95_ms": 10553.0,
+      "heavy_bash_mean_s": 7.074,
+      "heavy_bash_p95_s": 29.838,
+      "hook_overhead_p50_ms": 0.379,
+      "hook_overhead_p95_ms": 0.95,
+      "predictor_p95_us": 652.7,
+      "retrieval_stats": {
+        "count": 285,
+        "errors": 0,
+        "mean_ms": 715.39,
+        "p50_ms": 611.84,
+        "p95_ms": 1598.61
+      },
+      "total_cpu_s": 943.087,
+      "cpu_psi_some_pct": 69.33,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 2.57,
+      "peak_memory_gib": 17.291,
+      "peak_pids": 2400,
+      "oom_kills": 0,
+      "escapes": 0,
+      "reactive_demotions": 24,
+      "macro_reconfigs": 237,
+      "proactive_llm_reclaims": 5,
+      "unknown_script_trace": [],
+      "bash_wall_by_group": {
+        "cpp": {
+          "n": 57,
+          "mean_s": 11.367,
+          "p95_s": 37.995,
+          "exec_mean_s": 4.256,
+          "qwait_mean_s": 7.11,
+          "qwait_max_s": 43.625,
+          "aligned_p_vals": [
+            1,
+            2,
+            3,
+            7,
+            16
+          ]
+        },
+        "devops": {
+          "n": 244,
+          "mean_s": 3.398,
+          "p95_s": 18.489,
+          "exec_mean_s": 1.942,
+          "qwait_mean_s": 1.455,
+          "qwait_max_s": 35.175,
+          "aligned_p_vals": [
+            1,
+            2
+          ]
+        },
+        "go": {
+          "n": 69,
+          "mean_s": 10.362,
+          "p95_s": 33.166,
+          "exec_mean_s": 5.006,
+          "qwait_mean_s": 5.356,
+          "qwait_max_s": 38.593,
+          "aligned_p_vals": [
+            1,
+            2
+          ]
+        },
+        "node": {
+          "n": 69,
+          "mean_s": 9.759,
+          "p95_s": 30.24,
+          "exec_mean_s": 3.07,
+          "qwait_mean_s": 6.689,
+          "qwait_max_s": 35.906,
+          "aligned_p_vals": [
+            1,
+            2,
+            4
+          ]
+        },
+        "qa": {
+          "n": 285,
+          "mean_s": 1.137,
+          "p95_s": 2.367,
+          "exec_mean_s": 1.137,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "rust": {
+          "n": 89,
+          "mean_s": 8.398,
+          "p95_s": 26.228,
+          "exec_mean_s": 3.37,
+          "qwait_mean_s": 5.028,
+          "qwait_max_s": 37.596,
+          "aligned_p_vals": [
+            1,
+            2
+          ]
+        }
+      },
+      "top_slow_bash": [
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 43.62,
+          "exec_s": 7.72,
+          "wall_s": 51.34,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 39.98,
+          "exec_s": 6.85,
+          "wall_s": 46.84,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 30.91,
+          "exec_s": 12.6,
+          "wall_s": 43.5,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 35.91,
+          "exec_s": 7.39,
+          "wall_s": 43.29,
+          "dem": false,
+          "cmd": "ls -la && node --test tests/*.test.mjs 2>&1 | tail -60"
+        },
+        {
+          "group": "rust",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.6,
+          "exec_s": 4.46,
+          "wall_s": 42.06,
+          "dem": false,
+          "cmd": "cargo test --workspace 2>&1 | tail -60"
+        },
+        {
+          "group": "go",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 33.59,
+          "exec_s": 8.3,
+          "wall_s": 41.89,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 38.59,
+          "exec_s": 3.07,
+          "wall_s": 41.67,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "rust",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 36.5,
+          "exec_s": 4.48,
+          "wall_s": 40.98,
+          "dem": false,
+          "cmd": "cargo test --workspace 2>&1 | tail -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.33,
+          "exec_s": 0.66,
+          "wall_s": 38.0,
+          "dem": false,
+          "cmd": "ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 35.82,
+          "exec_s": 1.72,
+          "wall_s": 37.55,
+          "dem": false,
+          "cmd": "node --test tests/*.test.mjs 2>&1 | head -100"
+        },
+        {
+          "group": "rust",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 33.18,
+          "exec_s": 3.37,
+          "wall_s": 36.55,
+          "dem": false,
+          "cmd": "cargo test --workspace 2>&1 | tail -60"
+        },
+        {
+          "group": "devops",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 35.18,
+          "exec_s": 0.32,
+          "wall_s": 35.5,
+          "dem": false,
+          "cmd": "ls -la logs/ && zstd -T0 -d -f logs/*.zst && ls -la logs/"
+        },
+        {
+          "group": "go",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 28.52,
+          "exec_s": 6.53,
+          "wall_s": 35.05,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 33.71,
+          "exec_s": 1.16,
+          "wall_s": 34.86,
+          "dem": false,
+          "cmd": "node --test tests/*.test.mjs 2>&1 | head -60"
+        },
+        {
+          "group": "devops",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 33.92,
+          "exec_s": 0.22,
+          "wall_s": 34.14,
+          "dem": false,
+          "cmd": "zstd -T0 -d -f logs/*.zst && ls -la logs/"
+        }
+      ],
+      "backpressure_events": 0,
+      "memory_max_gib": 96.0,
+      "online_calibrated_calls": 410
+    },
+    {
+      "suite": "multilang_mem96g",
+      "mode": "agentos_claude_managed",
+      "rep": 1,
+      "n_claude_agents": 96,
+      "failed_claude_agents": 0,
+      "failed_details": [],
+      "makespan_s": 68.481,
+      "agent_wall_mean_s": 44.962,
+      "agent_wall_p95_s": 57.668,
+      "agent_wall_by_group": {
+        "cpp": {
+          "n": 16,
+          "mean_s": 43.808,
+          "p95_s": 53.606
+        },
+        "devops": {
+          "n": 16,
+          "mean_s": 50.703,
+          "p95_s": 59.142
+        },
+        "go": {
+          "n": 16,
+          "mean_s": 48.679,
+          "p95_s": 56.243
+        },
+        "node": {
+          "n": 16,
+          "mean_s": 46.49,
+          "p95_s": 56.299
+        },
+        "qa": {
+          "n": 16,
+          "mean_s": 28.327,
+          "p95_s": 37.37
+        },
+        "rust": {
+          "n": 16,
+          "mean_s": 51.767,
+          "p95_s": 56.884
+        }
+      },
+      "total_tool_calls": 1086,
+      "total_bash_calls": 813,
+      "qa_bash_p50_ms": 989.2,
+      "qa_bash_p95_ms": 2403.1,
+      "light_bash_p95_ms": 10521.7,
+      "heavy_bash_mean_s": 7.114,
+      "heavy_bash_p95_s": 30.728,
+      "hook_overhead_p50_ms": 0.382,
+      "hook_overhead_p95_ms": 0.895,
+      "predictor_p95_us": 621.1,
+      "retrieval_stats": {
+        "count": 285,
+        "errors": 0,
+        "mean_ms": 752.37,
+        "p50_ms": 666.21,
+        "p95_ms": 1612.53
+      },
+      "total_cpu_s": 942.636,
+      "cpu_psi_some_pct": 72.03,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 2.65,
+      "peak_memory_gib": 17.449,
+      "peak_pids": 2423,
+      "oom_kills": 0,
+      "escapes": 0,
+      "reactive_demotions": 23,
+      "macro_reconfigs": 226,
+      "proactive_llm_reclaims": 3,
+      "unknown_script_trace": [],
+      "bash_wall_by_group": {
+        "cpp": {
+          "n": 57,
+          "mean_s": 10.912,
+          "p95_s": 36.084,
+          "exec_mean_s": 4.258,
+          "qwait_mean_s": 6.654,
+          "qwait_max_s": 37.793,
+          "aligned_p_vals": [
+            1,
+            2,
+            3,
+            7,
+            16
+          ]
+        },
+        "devops": {
+          "n": 244,
+          "mean_s": 3.374,
+          "p95_s": 16.174,
+          "exec_mean_s": 1.882,
+          "qwait_mean_s": 1.492,
+          "qwait_max_s": 37.275,
+          "aligned_p_vals": [
+            1,
+            2
+          ]
+        },
+        "go": {
+          "n": 69,
+          "mean_s": 10.243,
+          "p95_s": 31.921,
+          "exec_mean_s": 5.171,
+          "qwait_mean_s": 5.072,
+          "qwait_max_s": 35.304,
+          "aligned_p_vals": [
+            1,
+            2
+          ]
+        },
+        "node": {
+          "n": 69,
+          "mean_s": 9.936,
+          "p95_s": 32.77,
+          "exec_mean_s": 2.906,
+          "qwait_mean_s": 7.029,
+          "qwait_max_s": 39.421,
+          "aligned_p_vals": [
+            1,
+            2,
+            4
+          ]
+        },
+        "qa": {
+          "n": 285,
+          "mean_s": 1.139,
+          "p95_s": 2.403,
+          "exec_mean_s": 1.138,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "rust": {
+          "n": 89,
+          "mean_s": 8.768,
+          "p95_s": 29.675,
+          "exec_mean_s": 3.308,
+          "qwait_mean_s": 5.459,
+          "qwait_max_s": 41.956,
+          "aligned_p_vals": [
+            1,
+            2
+          ]
+        }
+      },
+      "top_slow_bash": [
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 36.42,
+          "exec_s": 11.72,
+          "wall_s": 48.14,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "rust",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 41.96,
+          "exec_s": 3.76,
+          "wall_s": 45.71,
+          "dem": false,
+          "cmd": "cargo test --workspace 2>&1 | tail -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.79,
+          "exec_s": 7.84,
+          "wall_s": 45.63,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 34.89,
+          "exec_s": 9.1,
+          "wall_s": 43.99,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests 2>&1 | tail -40"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.77,
+          "exec_s": 5.19,
+          "wall_s": 42.96,
+          "dem": false,
+          "cmd": "node --test tests/*.test.mjs 2>&1"
+        },
+        {
+          "group": "go",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 34.89,
+          "exec_s": 6.82,
+          "wall_s": 41.71,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "rust",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.13,
+          "exec_s": 3.99,
+          "wall_s": 41.12,
+          "dem": false,
+          "cmd": "cargo test --workspace 2>&1 | tail -40"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 39.42,
+          "exec_s": 1.0,
+          "wall_s": 40.43,
+          "dem": false,
+          "cmd": "node --test tests/*.test.mjs 2>&1 | head -60"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.71,
+          "exec_s": 1.53,
+          "wall_s": 39.25,
+          "dem": false,
+          "cmd": "node --test tests/*.test.mjs 2>&1 | head -80"
+        },
+        {
+          "group": "node",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 31.54,
+          "exec_s": 6.06,
+          "wall_s": 37.6,
+          "dem": false,
+          "cmd": "node --test tests/*.test.mjs 2>&1 | tail -60"
+        },
+        {
+          "group": "go",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 30.58,
+          "exec_s": 6.98,
+          "wall_s": 37.56,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "devops",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 37.28,
+          "exec_s": 0.22,
+          "wall_s": 37.5,
+          "dem": false,
+          "cmd": "zstd -T0 -d -f logs/*.zst && ls -la logs/"
+        },
+        {
+          "group": "go",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 35.3,
+          "exec_s": 2.13,
+          "wall_s": 37.44,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 28.78,
+          "exec_s": 7.3,
+          "wall_s": 36.08,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "rust",
+          "lane": "heavy_parallel",
+          "scale": "true_parallel",
+          "p": 2,
+          "qwait_s": 31.96,
+          "exec_s": 3.66,
+          "wall_s": 35.61,
+          "dem": false,
+          "cmd": "cargo test --workspace 2>&1 | tail -60"
+        }
+      ],
+      "backpressure_events": 0,
+      "memory_max_gib": 96.0,
+      "online_calibrated_calls": 392
+    },
+    {
+      "suite": "multilang_mem96g",
+      "mode": "rubik_style_reactive",
+      "rep": 1,
+      "n_claude_agents": 96,
+      "failed_claude_agents": 0,
+      "failed_details": [],
+      "makespan_s": 76.122,
+      "agent_wall_mean_s": 46.719,
+      "agent_wall_p95_s": 61.582,
+      "agent_wall_by_group": {
+        "cpp": {
+          "n": 16,
+          "mean_s": 40.178,
+          "p95_s": 49.766
+        },
+        "devops": {
+          "n": 16,
+          "mean_s": 58.977,
+          "p95_s": 61.63
+        },
+        "go": {
+          "n": 16,
+          "mean_s": 54.322,
+          "p95_s": 58.559
+        },
+        "node": {
+          "n": 16,
+          "mean_s": 30.794,
+          "p95_s": 35.852
+        },
+        "qa": {
+          "n": 16,
+          "mean_s": 53.484,
+          "p95_s": 62.116
+        },
+        "rust": {
+          "n": 16,
+          "mean_s": 42.556,
+          "p95_s": 46.674
+        }
+      },
+      "total_tool_calls": 1086,
+      "total_bash_calls": 813,
+      "qa_bash_p50_ms": 2054.5,
+      "qa_bash_p95_ms": 5513.2,
+      "light_bash_p95_ms": 11661.0,
+      "heavy_bash_mean_s": 6.192,
+      "heavy_bash_p95_s": 24.633,
+      "hook_overhead_p50_ms": 0.159,
+      "hook_overhead_p95_ms": 0.213,
+      "predictor_p95_us": 0.0,
+      "retrieval_stats": {
+        "count": 285,
+        "errors": 0,
+        "mean_ms": 1391.96,
+        "p50_ms": 1067.54,
+        "p95_ms": 3577.69
+      },
+      "total_cpu_s": 1073.527,
+      "cpu_psi_some_pct": 78.23,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 3.72,
+      "peak_memory_gib": 21.618,
+      "peak_pids": 3556,
+      "oom_kills": 0,
+      "escapes": 0,
+      "reactive_demotions": 115,
+      "macro_reconfigs": 120,
+      "proactive_llm_reclaims": 6,
+      "unknown_script_trace": [],
+      "bash_wall_by_group": {
+        "cpp": {
+          "n": 57,
+          "mean_s": 8.667,
+          "p95_s": 27.201,
+          "exec_mean_s": 8.667,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "devops": {
+          "n": 244,
+          "mean_s": 3.97,
+          "p95_s": 11.562,
+          "exec_mean_s": 3.97,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "go": {
+          "n": 69,
+          "mean_s": 11.418,
+          "p95_s": 41.531,
+          "exec_mean_s": 11.418,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "node": {
+          "n": 69,
+          "mean_s": 5.251,
+          "p95_s": 13.859,
+          "exec_mean_s": 5.251,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "qa": {
+          "n": 285,
+          "mean_s": 2.358,
+          "p95_s": 5.513,
+          "exec_mean_s": 2.358,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "rust": {
+          "n": 89,
+          "mean_s": 6.463,
+          "p95_s": 12.086,
+          "exec_mean_s": 6.463,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        }
+      },
+      "top_slow_bash": [
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 49.15,
+          "wall_s": 49.16,
+          "dem": true,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 46.42,
+          "wall_s": 46.42,
+          "dem": true,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 44.92,
+          "wall_s": 44.92,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 44.58,
+          "wall_s": 44.58,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 41.53,
+          "wall_s": 41.53,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 40.77,
+          "wall_s": 40.77,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 39.53,
+          "wall_s": 39.53,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 38.75,
+          "wall_s": 38.75,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 36.46,
+          "wall_s": 36.46,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 35.55,
+          "wall_s": 35.55,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 32.69,
+          "wall_s": 32.69,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -100"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 32.1,
+          "wall_s": 32.1,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 31.55,
+          "wall_s": 31.55,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 30.61,
+          "wall_s": 30.61,
+          "dem": true,
+          "cmd": "go test -count=1 ./... 2>&1 | tail -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "fast_reactive",
+          "scale": "blind",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 28.99,
+          "wall_s": 28.99,
+          "dem": true,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        }
+      ],
+      "backpressure_events": 0,
+      "memory_max_gib": 96.0,
+      "online_calibrated_calls": 0
+    },
+    {
+      "suite": "multilang_mem96g",
+      "mode": "baseline_claude_unmanaged",
+      "rep": 1,
+      "n_claude_agents": 96,
+      "failed_claude_agents": 0,
+      "failed_details": [],
+      "makespan_s": 73.697,
+      "agent_wall_mean_s": 44.322,
+      "agent_wall_p95_s": 59.108,
+      "agent_wall_by_group": {
+        "cpp": {
+          "n": 16,
+          "mean_s": 40.309,
+          "p95_s": 49.955
+        },
+        "devops": {
+          "n": 16,
+          "mean_s": 56.595,
+          "p95_s": 61.086
+        },
+        "go": {
+          "n": 16,
+          "mean_s": 47.97,
+          "p95_s": 51.989
+        },
+        "node": {
+          "n": 16,
+          "mean_s": 30.78,
+          "p95_s": 36.005
+        },
+        "qa": {
+          "n": 16,
+          "mean_s": 52.403,
+          "p95_s": 59.796
+        },
+        "rust": {
+          "n": 16,
+          "mean_s": 37.873,
+          "p95_s": 42.131
+        }
+      },
+      "total_tool_calls": 1086,
+      "total_bash_calls": 813,
+      "qa_bash_p50_ms": 1237.6,
+      "qa_bash_p95_ms": 6978.4,
+      "light_bash_p95_ms": 11419.2,
+      "heavy_bash_mean_s": 5.608,
+      "heavy_bash_p95_s": 22.12,
+      "hook_overhead_p50_ms": 0.02,
+      "hook_overhead_p95_ms": 0.027,
+      "predictor_p95_us": 0.0,
+      "retrieval_stats": {
+        "count": 285,
+        "errors": 0,
+        "mean_ms": 1505.33,
+        "p50_ms": 759.81,
+        "p95_ms": 4741.53
+      },
+      "total_cpu_s": 1031.209,
+      "cpu_psi_some_pct": 76.84,
+      "mem_psi_some_pct": 0.0,
+      "io_psi_some_pct": 3.33,
+      "peak_memory_gib": 22.421,
+      "peak_pids": 3980,
+      "oom_kills": 0,
+      "escapes": 0,
+      "reactive_demotions": 0,
+      "macro_reconfigs": 0,
+      "proactive_llm_reclaims": 0,
+      "unknown_script_trace": [],
+      "bash_wall_by_group": {
+        "cpp": {
+          "n": 57,
+          "mean_s": 8.478,
+          "p95_s": 25.921,
+          "exec_mean_s": 8.478,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "devops": {
+          "n": 244,
+          "mean_s": 3.723,
+          "p95_s": 11.137,
+          "exec_mean_s": 3.722,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "go": {
+          "n": 69,
+          "mean_s": 9.804,
+          "p95_s": 35.268,
+          "exec_mean_s": 9.804,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "node": {
+          "n": 69,
+          "mean_s": 4.93,
+          "p95_s": 12.737,
+          "exec_mean_s": 4.93,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "qa": {
+          "n": 285,
+          "mean_s": 2.351,
+          "p95_s": 6.978,
+          "exec_mean_s": 2.351,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        },
+        "rust": {
+          "n": 89,
+          "mean_s": 5.379,
+          "p95_s": 11.117,
+          "exec_mean_s": 5.379,
+          "qwait_mean_s": 0.0,
+          "qwait_max_s": 0.0,
+          "aligned_p_vals": []
+        }
+      },
+      "top_slow_bash": [
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 41.85,
+          "wall_s": 41.85,
+          "dem": false,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 39.94,
+          "wall_s": 39.94,
+          "dem": false,
+          "cmd": "go test -count=1 ./..."
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 38.2,
+          "wall_s": 38.2,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 37.75,
+          "wall_s": 37.75,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 35.27,
+          "wall_s": 35.27,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 33.93,
+          "wall_s": 33.93,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 32.5,
+          "wall_s": 32.5,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 31.02,
+          "wall_s": 31.02,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "cpp",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 30.69,
+          "wall_s": 30.69,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 28.27,
+          "wall_s": 28.27,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 27.78,
+          "wall_s": 27.78,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -60"
+        },
+        {
+          "group": "cpp",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 27.42,
+          "wall_s": 27.42,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "cpp",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 27.19,
+          "wall_s": 27.19,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        },
+        {
+          "group": "go",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 26.87,
+          "wall_s": 26.87,
+          "dem": false,
+          "cmd": "go test -count=1 ./... 2>&1 | head -50"
+        },
+        {
+          "group": "cpp",
+          "lane": "unmanaged",
+          "scale": "light",
+          "p": null,
+          "qwait_s": 0.0,
+          "exec_s": 25.92,
+          "wall_s": 25.92,
+          "dem": false,
+          "cmd": "cmake -G Ninja -B build && ninja -C build && ./build/run_tests"
+        }
+      ],
+      "backpressure_events": 0,
+      "memory_max_gib": 96.0,
+      "online_calibrated_calls": 0
+    }
+  ]
+}

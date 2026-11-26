@@ -1,0 +1,546 @@
+{
+  "claude_version": "2.1.310 (Claude Code)",
+  "cpus": [
+    35,
+    36,
+    38,
+    39,
+    40,
+    42,
+    43,
+    44,
+    46,
+    48,
+    49,
+    51,
+    53,
+    54,
+    55,
+    58
+  ],
+  "mem_gib": 16.0,
+  "results": [
+    {
+      "policy": "os_shared",
+      "label": "OS 默认共享 (16核裸跑)",
+      "group": "baseline",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 32.157,
+      "qa_agent_mean_s": 20.608,
+      "heavy_agent_mean_s": 11.674,
+      "qa_bash_p95_ms": 3114.1,
+      "light_bash_p95_ms": 1932.4,
+      "heavy_bash_mean_s": 7.242,
+      "ret_http_p95_ms": 1431.09,
+      "ret_errors": 0,
+      "peak_ram_gib": 12.634,
+      "peak_pids": 1531,
+      "cpu_s": 366.968,
+      "cpu_psi_pct": 45.13,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.043,
+      "reactive_demotions": 0,
+      "macro_reconfigs": 0,
+      "llm_reclaims": 0,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "unmanaged",
+          "source": "unmanaged",
+          "demoted": false,
+          "wall_s": 12.553828749805689
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "unmanaged",
+          "source": "unmanaged",
+          "demoted": false,
+          "wall_s": 14.220780543982983
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "unmanaged",
+          "source": "unmanaged",
+          "demoted": false,
+          "wall_s": 2.650143655948341
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "unmanaged",
+          "source": "unmanaged",
+          "demoted": false,
+          "wall_s": 2.6668664840981364
+        }
+      ]
+    },
+    {
+      "policy": "static_qa_heavy",
+      "label": "静态偏检索 (8 QA : 8 Heavy)",
+      "group": "baseline",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 39.007,
+      "qa_agent_mean_s": 20.149,
+      "heavy_agent_mean_s": 16.487,
+      "qa_bash_p95_ms": 2859.0,
+      "light_bash_p95_ms": 2084.5,
+      "heavy_bash_mean_s": 13.002,
+      "ret_http_p95_ms": 909.02,
+      "ret_errors": 0,
+      "peak_ram_gib": 13.767,
+      "peak_pids": 1649,
+      "cpu_s": 354.876,
+      "cpu_psi_pct": 52.78,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.157,
+      "reactive_demotions": 0,
+      "macro_reconfigs": 0,
+      "llm_reclaims": 0,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "static_qa_heavy",
+          "source": "static_qa_heavy",
+          "demoted": false,
+          "wall_s": 21.82996528595686
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "static_qa_heavy",
+          "source": "static_qa_heavy",
+          "demoted": false,
+          "wall_s": 21.734276043716818
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "static_qa_heavy",
+          "source": "static_qa_heavy",
+          "demoted": false,
+          "wall_s": 2.511940899770707
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "static_qa_heavy",
+          "source": "static_qa_heavy",
+          "demoted": false,
+          "wall_s": 2.1189842177554965
+        }
+      ]
+    },
+    {
+      "policy": "static_code_heavy",
+      "label": "静态偏代码 (2 QA : 14 Heavy)",
+      "group": "baseline",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 33.265,
+      "qa_agent_mean_s": 30.571,
+      "heavy_agent_mean_s": 10.018,
+      "qa_bash_p95_ms": 8037.1,
+      "light_bash_p95_ms": 1843.8,
+      "heavy_bash_mean_s": 6.551,
+      "ret_http_p95_ms": 1722.63,
+      "ret_errors": 0,
+      "peak_ram_gib": 11.518,
+      "peak_pids": 1298,
+      "cpu_s": 296.846,
+      "cpu_psi_pct": 69.65,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.128,
+      "reactive_demotions": 0,
+      "macro_reconfigs": 0,
+      "llm_reclaims": 0,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "static_code_heavy",
+          "source": "static_code_heavy",
+          "demoted": false,
+          "wall_s": 12.058825823944062
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "static_code_heavy",
+          "source": "static_code_heavy",
+          "demoted": false,
+          "wall_s": 14.335108277853578
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "static_code_heavy",
+          "source": "static_code_heavy",
+          "demoted": false,
+          "wall_s": 2.7021370329894125
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "static_code_heavy",
+          "source": "static_code_heavy",
+          "demoted": false,
+          "wall_s": 2.1214276063255966
+        }
+      ]
+    },
+    {
+      "policy": "global_fifo_k8",
+      "label": "全局 FIFO 限并发 (K=8)",
+      "group": "baseline",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 31.171,
+      "qa_agent_mean_s": 26.004,
+      "heavy_agent_mean_s": 10.715,
+      "qa_bash_p95_ms": 5874.0,
+      "light_bash_p95_ms": 5434.5,
+      "heavy_bash_mean_s": 7.52,
+      "ret_http_p95_ms": 646.5,
+      "ret_errors": 0,
+      "peak_ram_gib": 10.955,
+      "peak_pids": 1550,
+      "cpu_s": 356.737,
+      "cpu_psi_pct": 37.66,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.05,
+      "reactive_demotions": 0,
+      "macro_reconfigs": 0,
+      "llm_reclaims": 0,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "global_fifo",
+          "source": "global_fifo",
+          "demoted": false,
+          "wall_s": 13.82078662281856
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "global_fifo",
+          "source": "global_fifo",
+          "demoted": false,
+          "wall_s": 13.539992788806558
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "global_fifo",
+          "source": "global_fifo",
+          "demoted": false,
+          "wall_s": 2.657090215012431
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "global_fifo",
+          "source": "global_fifo",
+          "demoted": false,
+          "wall_s": 2.654862186871469
+        }
+      ]
+    },
+    {
+      "policy": "rubik_style_reactive",
+      "label": "无语义事后降级 (类 Rubik 250ms)",
+      "group": "baseline",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 32.48,
+      "qa_agent_mean_s": 20.185,
+      "heavy_agent_mean_s": 11.625,
+      "qa_bash_p95_ms": 2477.0,
+      "light_bash_p95_ms": 1937.3,
+      "heavy_bash_mean_s": 7.507,
+      "ret_http_p95_ms": 1210.82,
+      "ret_errors": 0,
+      "peak_ram_gib": 12.246,
+      "peak_pids": 1456,
+      "cpu_s": 365.433,
+      "cpu_psi_pct": 45.67,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.259,
+      "reactive_demotions": 25,
+      "macro_reconfigs": 74,
+      "llm_reclaims": 0,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast_reactive",
+          "source": "rubik_reactive",
+          "demoted": true,
+          "wall_s": 14.438368984963745
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast_reactive",
+          "source": "rubik_reactive",
+          "demoted": true,
+          "wall_s": 14.476519816089422
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast_reactive",
+          "source": "rubik_reactive",
+          "demoted": true,
+          "wall_s": 2.63177778897807
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast_reactive",
+          "source": "rubik_reactive",
+          "demoted": true,
+          "wall_s": 2.9252495667897165
+        }
+      ]
+    },
+    {
+      "policy": "agentos_full",
+      "label": "AgentOS 完整两级运行时",
+      "group": "ours",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 31.222,
+      "qa_agent_mean_s": 17.434,
+      "heavy_agent_mean_s": 12.648,
+      "qa_bash_p95_ms": 2528.2,
+      "light_bash_p95_ms": 1930.8,
+      "heavy_bash_mean_s": 9.245,
+      "ret_http_p95_ms": 543.9,
+      "ret_errors": 0,
+      "peak_ram_gib": 10.476,
+      "peak_pids": 1013,
+      "cpu_s": 357.452,
+      "cpu_psi_pct": 19.79,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.625,
+      "reactive_demotions": 2,
+      "macro_reconfigs": 64,
+      "llm_reclaims": 3,
+      "backpressure_events": 6,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 7.640517225954682
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 7.690264564007521
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "heavy_shared",
+          "source": "online_calibrated",
+          "demoted": false,
+          "wall_s": 2.7412424799986184
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "heavy_shared",
+          "source": "online_calibrated",
+          "demoted": false,
+          "wall_s": 2.728033107239753
+        }
+      ]
+    },
+    {
+      "policy": "ablation_no_align",
+      "label": "消融：去并行度对齐",
+      "group": "ablation",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 28.087,
+      "qa_agent_mean_s": 17.77,
+      "heavy_agent_mean_s": 11.519,
+      "qa_bash_p95_ms": 2529.8,
+      "light_bash_p95_ms": 1914.9,
+      "heavy_bash_mean_s": 7.894,
+      "ret_http_p95_ms": 776.5,
+      "ret_errors": 0,
+      "peak_ram_gib": 12.024,
+      "peak_pids": 1245,
+      "cpu_s": 359.802,
+      "cpu_psi_pct": 40.83,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.416,
+      "reactive_demotions": 2,
+      "macro_reconfigs": 64,
+      "llm_reclaims": 3,
+      "backpressure_events": 6,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 9.444692660588771
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 10.093622892163694
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "heavy_shared",
+          "source": "online_calibrated",
+          "demoted": false,
+          "wall_s": 3.5286207017488778
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "heavy_shared",
+          "source": "online_calibrated",
+          "demoted": false,
+          "wall_s": 3.48236474301666
+        }
+      ]
+    },
+    {
+      "policy": "ablation_no_macro",
+      "label": "消融：去宏观动态调核与LLM回收",
+      "group": "ablation",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 31.494,
+      "qa_agent_mean_s": 17.795,
+      "heavy_agent_mean_s": 12.784,
+      "qa_bash_p95_ms": 2458.6,
+      "light_bash_p95_ms": 1961.8,
+      "heavy_bash_mean_s": 9.333,
+      "ret_http_p95_ms": 692.16,
+      "ret_errors": 0,
+      "peak_ram_gib": 10.21,
+      "peak_pids": 1024,
+      "cpu_s": 356.855,
+      "cpu_psi_pct": 21.29,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.485,
+      "reactive_demotions": 2,
+      "macro_reconfigs": 61,
+      "llm_reclaims": 0,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 8.582555363886058
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 8.603022147901356
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "heavy_shared",
+          "source": "online_calibrated",
+          "demoted": false,
+          "wall_s": 2.7114884383045137
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "heavy_shared",
+          "source": "online_calibrated",
+          "demoted": false,
+          "wall_s": 2.758844332303852
+        }
+      ]
+    },
+    {
+      "policy": "ablation_no_calib",
+      "label": "消融：去在线自校准",
+      "group": "ablation",
+      "n_claude_agents": 36,
+      "cli_failed": 0,
+      "tool_failed": 0,
+      "oom_kills": 0,
+      "escapes": 0,
+      "makespan_s": 29.525,
+      "qa_agent_mean_s": 17.161,
+      "heavy_agent_mean_s": 11.657,
+      "qa_bash_p95_ms": 2457.9,
+      "light_bash_p95_ms": 1903.5,
+      "heavy_bash_mean_s": 8.435,
+      "ret_http_p95_ms": 590.44,
+      "ret_errors": 0,
+      "peak_ram_gib": 10.149,
+      "peak_pids": 980,
+      "cpu_s": 353.456,
+      "cpu_psi_pct": 19.7,
+      "mem_psi_pct": 0.0,
+      "hook_p95_ms": 0.486,
+      "reactive_demotions": 4,
+      "macro_reconfigs": 61,
+      "llm_reclaims": 4,
+      "backpressure_events": 0,
+      "unknown_trace": [
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 7.168887765146792
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 6.929571289103478
+        },
+        {
+          "agent": "p2_unk_0",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 2.690087622962892
+        },
+        {
+          "agent": "p2_unk_1",
+          "lane": "fast",
+          "source": "prior",
+          "demoted": true,
+          "wall_s": 2.63793655205518
+        }
+      ]
+    }
+  ]
+}

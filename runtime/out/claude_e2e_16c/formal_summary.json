@@ -1,0 +1,783 @@
+{
+  "claude_bin": "/home/wxt/.local/bin/claude",
+  "claude_version": "2.1.310 (Claude Code)",
+  "cpus": [
+    32,
+    33,
+    34,
+    35,
+    36,
+    38,
+    40,
+    42,
+    43,
+    45,
+    46,
+    48,
+    49,
+    51,
+    52,
+    55
+  ],
+  "numa_node": 1,
+  "repeats": 2,
+  "smoke": false,
+  "suites": {
+    "corpus": {
+      "aggregate": {
+        "baseline_claude_unmanaged": {
+          "repeats": 2,
+          "n_claude_agents": 24,
+          "failed_claude_agents_total": 0,
+          "oom_kills_total": 0,
+          "escapes_total": 0,
+          "reactive_demotions_total": 0,
+          "macro_reconfigs_total": 0,
+          "proactive_llm_reclaims_total": 0,
+          "makespan_s": 33.102,
+          "agent_wall_mean_s": 12.404,
+          "agent_wall_p95_s": 20.917,
+          "qa_bash_p50_ms": 443.6,
+          "qa_bash_p95_ms": 827.6,
+          "light_bash_p95_ms": 445.6,
+          "heavy_bash_mean_s": 0.726,
+          "heavy_bash_p95_s": 3.196,
+          "hook_overhead_p50_ms": 0.024,
+          "hook_overhead_p95_ms": 0.031,
+          "predictor_p95_us": 0.0,
+          "total_cpu_s": 275.303,
+          "cpu_psi_some_pct": 15.335,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 1.42,
+          "peak_memory_gib": 8.613,
+          "peak_pids": 876.5,
+          "retrieval_http_p95_ms": 514.78
+        },
+        "agentos_claude_managed": {
+          "repeats": 2,
+          "n_claude_agents": 24,
+          "failed_claude_agents_total": 0,
+          "oom_kills_total": 0,
+          "escapes_total": 0,
+          "reactive_demotions_total": 32,
+          "macro_reconfigs_total": 353,
+          "proactive_llm_reclaims_total": 34,
+          "makespan_s": 31.978,
+          "agent_wall_mean_s": 12.008,
+          "agent_wall_p95_s": 20.352,
+          "qa_bash_p50_ms": 423.05,
+          "qa_bash_p95_ms": 707.9,
+          "light_bash_p95_ms": 278.0,
+          "heavy_bash_mean_s": 0.695,
+          "heavy_bash_p95_s": 3.144,
+          "hook_overhead_p50_ms": 0.346,
+          "hook_overhead_p95_ms": 0.619,
+          "predictor_p95_us": 297.0,
+          "total_cpu_s": 257.903,
+          "cpu_psi_some_pct": 12.93,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 1.17,
+          "peak_memory_gib": 8.634,
+          "peak_pids": 756.0,
+          "retrieval_http_p95_ms": 454.59
+        }
+      },
+      "trials": [
+        {
+          "suite": "corpus",
+          "mode": "baseline_claude_unmanaged",
+          "rep": 0,
+          "n_claude_agents": 24,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 33.252,
+          "agent_wall_mean_s": 12.459,
+          "agent_wall_p95_s": 21.056,
+          "agent_wall_by_group": {
+            "bcb": {
+              "n": 8,
+              "mean_s": 8.044,
+              "p95_s": 10.68
+            },
+            "qa": {
+              "n": 8,
+              "mean_s": 17.02,
+              "p95_s": 22.283
+            },
+            "swe": {
+              "n": 8,
+              "mean_s": 12.313,
+              "p95_s": 13.546
+            }
+          },
+          "total_tool_calls": 381,
+          "total_bash_calls": 271,
+          "qa_bash_p50_ms": 434.4,
+          "qa_bash_p95_ms": 838.2,
+          "light_bash_p95_ms": 445.5,
+          "heavy_bash_mean_s": 0.724,
+          "heavy_bash_p95_s": 3.214,
+          "hook_overhead_p50_ms": 0.024,
+          "hook_overhead_p95_ms": 0.031,
+          "predictor_p95_us": 0.0,
+          "retrieval_stats": {
+            "count": 157,
+            "errors": 0,
+            "mean_ms": 266.44,
+            "p50_ms": 238.81,
+            "p95_ms": 508.64
+          },
+          "total_cpu_s": 274.913,
+          "cpu_psi_some_pct": 15.16,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 1.66,
+          "peak_memory_gib": 8.605,
+          "peak_pids": 871,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 0,
+          "macro_reconfigs": 0,
+          "proactive_llm_reclaims": 0,
+          "unknown_script_trace": []
+        },
+        {
+          "suite": "corpus",
+          "mode": "agentos_claude_managed",
+          "rep": 0,
+          "n_claude_agents": 24,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 32.012,
+          "agent_wall_mean_s": 11.939,
+          "agent_wall_p95_s": 20.325,
+          "agent_wall_by_group": {
+            "bcb": {
+              "n": 8,
+              "mean_s": 7.59,
+              "p95_s": 9.999
+            },
+            "qa": {
+              "n": 8,
+              "mean_s": 16.36,
+              "p95_s": 21.864
+            },
+            "swe": {
+              "n": 8,
+              "mean_s": 11.867,
+              "p95_s": 13.065
+            }
+          },
+          "total_tool_calls": 381,
+          "total_bash_calls": 271,
+          "qa_bash_p50_ms": 427.7,
+          "qa_bash_p95_ms": 732.3,
+          "light_bash_p95_ms": 318.6,
+          "heavy_bash_mean_s": 0.698,
+          "heavy_bash_p95_s": 3.114,
+          "hook_overhead_p50_ms": 0.348,
+          "hook_overhead_p95_ms": 0.646,
+          "predictor_p95_us": 300.1,
+          "retrieval_stats": {
+            "count": 157,
+            "errors": 0,
+            "mean_ms": 257.23,
+            "p50_ms": 240.03,
+            "p95_ms": 448.49
+          },
+          "total_cpu_s": 259.114,
+          "cpu_psi_some_pct": 12.81,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 1.05,
+          "peak_memory_gib": 8.626,
+          "peak_pids": 768,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 15,
+          "macro_reconfigs": 172,
+          "proactive_llm_reclaims": 19,
+          "unknown_script_trace": []
+        },
+        {
+          "suite": "corpus",
+          "mode": "agentos_claude_managed",
+          "rep": 1,
+          "n_claude_agents": 24,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 31.944,
+          "agent_wall_mean_s": 12.077,
+          "agent_wall_p95_s": 20.378,
+          "agent_wall_by_group": {
+            "bcb": {
+              "n": 8,
+              "mean_s": 7.869,
+              "p95_s": 10.515
+            },
+            "qa": {
+              "n": 8,
+              "mean_s": 16.327,
+              "p95_s": 21.797
+            },
+            "swe": {
+              "n": 8,
+              "mean_s": 12.036,
+              "p95_s": 13.338
+            }
+          },
+          "total_tool_calls": 381,
+          "total_bash_calls": 271,
+          "qa_bash_p50_ms": 418.4,
+          "qa_bash_p95_ms": 683.5,
+          "light_bash_p95_ms": 237.4,
+          "heavy_bash_mean_s": 0.692,
+          "heavy_bash_p95_s": 3.174,
+          "hook_overhead_p50_ms": 0.345,
+          "hook_overhead_p95_ms": 0.591,
+          "predictor_p95_us": 293.9,
+          "retrieval_stats": {
+            "count": 157,
+            "errors": 0,
+            "mean_ms": 255.79,
+            "p50_ms": 239.28,
+            "p95_ms": 460.68
+          },
+          "total_cpu_s": 256.692,
+          "cpu_psi_some_pct": 13.05,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 1.29,
+          "peak_memory_gib": 8.642,
+          "peak_pids": 744,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 17,
+          "macro_reconfigs": 181,
+          "proactive_llm_reclaims": 15,
+          "unknown_script_trace": []
+        },
+        {
+          "suite": "corpus",
+          "mode": "baseline_claude_unmanaged",
+          "rep": 1,
+          "n_claude_agents": 24,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 32.951,
+          "agent_wall_mean_s": 12.35,
+          "agent_wall_p95_s": 20.778,
+          "agent_wall_by_group": {
+            "bcb": {
+              "n": 8,
+              "mean_s": 7.939,
+              "p95_s": 10.31
+            },
+            "qa": {
+              "n": 8,
+              "mean_s": 16.979,
+              "p95_s": 22.515
+            },
+            "swe": {
+              "n": 8,
+              "mean_s": 12.132,
+              "p95_s": 13.388
+            }
+          },
+          "total_tool_calls": 381,
+          "total_bash_calls": 271,
+          "qa_bash_p50_ms": 452.8,
+          "qa_bash_p95_ms": 817.0,
+          "light_bash_p95_ms": 445.7,
+          "heavy_bash_mean_s": 0.728,
+          "heavy_bash_p95_s": 3.177,
+          "hook_overhead_p50_ms": 0.024,
+          "hook_overhead_p95_ms": 0.031,
+          "predictor_p95_us": 0.0,
+          "retrieval_stats": {
+            "count": 157,
+            "errors": 0,
+            "mean_ms": 265.96,
+            "p50_ms": 243.19,
+            "p95_ms": 520.93
+          },
+          "total_cpu_s": 275.694,
+          "cpu_psi_some_pct": 15.51,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 1.18,
+          "peak_memory_gib": 8.62,
+          "peak_pids": 882,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 0,
+          "macro_reconfigs": 0,
+          "proactive_llm_reclaims": 0,
+          "unknown_script_trace": []
+        }
+      ]
+    },
+    "cross_eco": {
+      "aggregate": {
+        "baseline_claude_unmanaged": {
+          "repeats": 2,
+          "n_claude_agents": 20,
+          "failed_claude_agents_total": 0,
+          "oom_kills_total": 0,
+          "escapes_total": 0,
+          "reactive_demotions_total": 0,
+          "macro_reconfigs_total": 0,
+          "proactive_llm_reclaims_total": 0,
+          "makespan_s": 15.738,
+          "agent_wall_mean_s": 9.633,
+          "agent_wall_p95_s": 13.98,
+          "qa_bash_p50_ms": 391.85,
+          "qa_bash_p95_ms": 7299.5,
+          "light_bash_p95_ms": 4490.75,
+          "heavy_bash_mean_s": 3.397,
+          "heavy_bash_p95_s": 9.399,
+          "hook_overhead_p50_ms": 0.025,
+          "hook_overhead_p95_ms": 0.03,
+          "predictor_p95_us": 0.0,
+          "total_cpu_s": 169.379,
+          "cpu_psi_some_pct": 44.005,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 2.295,
+          "peak_memory_gib": 10.13,
+          "peak_pids": 971.0,
+          "retrieval_http_p95_ms": 438.03
+        },
+        "agentos_claude_managed": {
+          "repeats": 2,
+          "n_claude_agents": 20,
+          "failed_claude_agents_total": 0,
+          "oom_kills_total": 0,
+          "escapes_total": 0,
+          "reactive_demotions_total": 4,
+          "macro_reconfigs_total": 64,
+          "proactive_llm_reclaims_total": 2,
+          "makespan_s": 14.378,
+          "agent_wall_mean_s": 8.976,
+          "agent_wall_p95_s": 12.977,
+          "qa_bash_p50_ms": 405.8,
+          "qa_bash_p95_ms": 2602.8,
+          "light_bash_p95_ms": 2361.1,
+          "heavy_bash_mean_s": 3.535,
+          "heavy_bash_p95_s": 8.691,
+          "hook_overhead_p50_ms": 0.334,
+          "hook_overhead_p95_ms": 0.503,
+          "predictor_p95_us": 174.85,
+          "total_cpu_s": 165.414,
+          "cpu_psi_some_pct": 20.33,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 2.735,
+          "peak_memory_gib": 7.958,
+          "peak_pids": 761.0,
+          "retrieval_http_p95_ms": 242.96
+        }
+      },
+      "trials": [
+        {
+          "suite": "cross_eco",
+          "mode": "baseline_claude_unmanaged",
+          "rep": 0,
+          "n_claude_agents": 20,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 15.7,
+          "agent_wall_mean_s": 9.52,
+          "agent_wall_p95_s": 13.943,
+          "agent_wall_by_group": {
+            "cpp": {
+              "n": 4,
+              "mean_s": 10.274,
+              "p95_s": 10.395
+            },
+            "go": {
+              "n": 4,
+              "mean_s": 6.284,
+              "p95_s": 6.129
+            },
+            "node": {
+              "n": 4,
+              "mean_s": 7.203,
+              "p95_s": 7.802
+            },
+            "qa": {
+              "n": 4,
+              "mean_s": 13.73,
+              "p95_s": 13.89
+            },
+            "unknown": {
+              "n": 2,
+              "mean_s": 14.109,
+              "p95_s": 13.943
+            },
+            "zstd": {
+              "n": 2,
+              "mean_s": 6.107,
+              "p95_s": 4.762
+            }
+          },
+          "total_tool_calls": 52,
+          "total_bash_calls": 52,
+          "qa_bash_p50_ms": 403.6,
+          "qa_bash_p95_ms": 7304.1,
+          "light_bash_p95_ms": 3835.0,
+          "heavy_bash_mean_s": 3.534,
+          "heavy_bash_p95_s": 9.423,
+          "hook_overhead_p50_ms": 0.025,
+          "hook_overhead_p95_ms": 0.031,
+          "predictor_p95_us": 0.0,
+          "retrieval_stats": {
+            "count": 16,
+            "errors": 0,
+            "mean_ms": 266.34,
+            "p50_ms": 204.18,
+            "p95_ms": 502.75
+          },
+          "total_cpu_s": 169.937,
+          "cpu_psi_some_pct": 44.23,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 2.13,
+          "peak_memory_gib": 10.479,
+          "peak_pids": 1002,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 0,
+          "macro_reconfigs": 0,
+          "proactive_llm_reclaims": 0,
+          "unknown_script_trace": [
+            {
+              "agent": "eco_unk_0",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 9.53080583177507
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 9.423412145581096
+            },
+            {
+              "agent": "eco_unk_0",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 2.6623555100522935
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 2.6390705914236605
+            }
+          ]
+        },
+        {
+          "suite": "cross_eco",
+          "mode": "agentos_claude_managed",
+          "rep": 0,
+          "n_claude_agents": 20,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 14.385,
+          "agent_wall_mean_s": 8.943,
+          "agent_wall_p95_s": 12.833,
+          "agent_wall_by_group": {
+            "cpp": {
+              "n": 4,
+              "mean_s": 13.095,
+              "p95_s": 12.833
+            },
+            "go": {
+              "n": 4,
+              "mean_s": 7.652,
+              "p95_s": 7.349
+            },
+            "node": {
+              "n": 4,
+              "mean_s": 7.507,
+              "p95_s": 8.211
+            },
+            "qa": {
+              "n": 4,
+              "mean_s": 9.138,
+              "p95_s": 9.15
+            },
+            "unknown": {
+              "n": 2,
+              "mean_s": 10.386,
+              "p95_s": 9.892
+            },
+            "zstd": {
+              "n": 2,
+              "mean_s": 4.257,
+              "p95_s": 4.255
+            }
+          },
+          "total_tool_calls": 52,
+          "total_bash_calls": 52,
+          "qa_bash_p50_ms": 425.9,
+          "qa_bash_p95_ms": 2461.3,
+          "light_bash_p95_ms": 2440.4,
+          "heavy_bash_mean_s": 3.521,
+          "heavy_bash_p95_s": 8.565,
+          "hook_overhead_p50_ms": 0.341,
+          "hook_overhead_p95_ms": 0.544,
+          "predictor_p95_us": 168.9,
+          "retrieval_stats": {
+            "count": 16,
+            "errors": 0,
+            "mean_ms": 212.01,
+            "p50_ms": 207.44,
+            "p95_ms": 260.6
+          },
+          "total_cpu_s": 166.39,
+          "cpu_psi_some_pct": 19.94,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 3.45,
+          "peak_memory_gib": 7.947,
+          "peak_pids": 779,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 2,
+          "macro_reconfigs": 34,
+          "proactive_llm_reclaims": 1,
+          "unknown_script_trace": [
+            {
+              "agent": "eco_unk_0",
+              "lane": "fast",
+              "source": "prior",
+              "demoted": true,
+              "wall_s": 6.081212984863669
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "fast",
+              "source": "prior",
+              "demoted": true,
+              "wall_s": 4.8450698321685195
+            },
+            {
+              "agent": "eco_unk_0",
+              "lane": "heavy_shared",
+              "source": "online_calibrated",
+              "demoted": false,
+              "wall_s": 2.8500384790822864
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "heavy_shared",
+              "source": "online_calibrated",
+              "demoted": false,
+              "wall_s": 2.7800460546277463
+            }
+          ]
+        },
+        {
+          "suite": "cross_eco",
+          "mode": "agentos_claude_managed",
+          "rep": 1,
+          "n_claude_agents": 20,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 14.371,
+          "agent_wall_mean_s": 9.009,
+          "agent_wall_p95_s": 13.122,
+          "agent_wall_by_group": {
+            "cpp": {
+              "n": 4,
+              "mean_s": 13.046,
+              "p95_s": 13.122
+            },
+            "go": {
+              "n": 4,
+              "mean_s": 8.147,
+              "p95_s": 8.88
+            },
+            "node": {
+              "n": 4,
+              "mean_s": 7.041,
+              "p95_s": 6.771
+            },
+            "qa": {
+              "n": 4,
+              "mean_s": 9.243,
+              "p95_s": 9.276
+            },
+            "unknown": {
+              "n": 2,
+              "mean_s": 10.513,
+              "p95_s": 9.887
+            },
+            "zstd": {
+              "n": 2,
+              "mean_s": 4.619,
+              "p95_s": 4.429
+            }
+          },
+          "total_tool_calls": 52,
+          "total_bash_calls": 52,
+          "qa_bash_p50_ms": 385.7,
+          "qa_bash_p95_ms": 2744.3,
+          "light_bash_p95_ms": 2281.8,
+          "heavy_bash_mean_s": 3.549,
+          "heavy_bash_p95_s": 8.817,
+          "hook_overhead_p50_ms": 0.327,
+          "hook_overhead_p95_ms": 0.461,
+          "predictor_p95_us": 180.8,
+          "retrieval_stats": {
+            "count": 16,
+            "errors": 0,
+            "mean_ms": 201.66,
+            "p50_ms": 202.26,
+            "p95_ms": 225.32
+          },
+          "total_cpu_s": 164.439,
+          "cpu_psi_some_pct": 20.72,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 2.02,
+          "peak_memory_gib": 7.969,
+          "peak_pids": 743,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 2,
+          "macro_reconfigs": 30,
+          "proactive_llm_reclaims": 1,
+          "unknown_script_trace": [
+            {
+              "agent": "eco_unk_0",
+              "lane": "fast",
+              "source": "prior",
+              "demoted": true,
+              "wall_s": 6.072775760665536
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "fast",
+              "source": "prior",
+              "demoted": true,
+              "wall_s": 5.052738445810974
+            },
+            {
+              "agent": "eco_unk_0",
+              "lane": "heavy_shared",
+              "source": "online_calibrated",
+              "demoted": false,
+              "wall_s": 2.9741171612404287
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "heavy_shared",
+              "source": "online_calibrated",
+              "demoted": false,
+              "wall_s": 2.7717032320797443
+            }
+          ]
+        },
+        {
+          "suite": "cross_eco",
+          "mode": "baseline_claude_unmanaged",
+          "rep": 1,
+          "n_claude_agents": 20,
+          "failed_claude_agents": 0,
+          "failed_details": [],
+          "makespan_s": 15.775,
+          "agent_wall_mean_s": 9.746,
+          "agent_wall_p95_s": 14.018,
+          "agent_wall_by_group": {
+            "cpp": {
+              "n": 4,
+              "mean_s": 9.315,
+              "p95_s": 10.256
+            },
+            "go": {
+              "n": 4,
+              "mean_s": 7.897,
+              "p95_s": 9.187
+            },
+            "node": {
+              "n": 4,
+              "mean_s": 7.383,
+              "p95_s": 8.064
+            },
+            "qa": {
+              "n": 4,
+              "mean_s": 13.774,
+              "p95_s": 13.774
+            },
+            "unknown": {
+              "n": 2,
+              "mean_s": 14.214,
+              "p95_s": 14.018
+            },
+            "zstd": {
+              "n": 2,
+              "mean_s": 6.511,
+              "p95_s": 6.503
+            }
+          },
+          "total_tool_calls": 52,
+          "total_bash_calls": 52,
+          "qa_bash_p50_ms": 380.1,
+          "qa_bash_p95_ms": 7294.9,
+          "light_bash_p95_ms": 5146.5,
+          "heavy_bash_mean_s": 3.26,
+          "heavy_bash_p95_s": 9.376,
+          "hook_overhead_p50_ms": 0.025,
+          "hook_overhead_p95_ms": 0.03,
+          "predictor_p95_us": 0.0,
+          "retrieval_stats": {
+            "count": 16,
+            "errors": 0,
+            "mean_ms": 232.68,
+            "p50_ms": 199.27,
+            "p95_ms": 373.32
+          },
+          "total_cpu_s": 168.82,
+          "cpu_psi_some_pct": 43.78,
+          "mem_psi_some_pct": 0.0,
+          "io_psi_some_pct": 2.46,
+          "peak_memory_gib": 9.78,
+          "peak_pids": 940,
+          "oom_kills": 0,
+          "escapes": 0,
+          "reactive_demotions": 0,
+          "macro_reconfigs": 0,
+          "proactive_llm_reclaims": 0,
+          "unknown_script_trace": [
+            {
+              "agent": "eco_unk_0",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 9.40396342985332
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 9.375721914693713
+            },
+            {
+              "agent": "eco_unk_0",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 2.6487029059790075
+            },
+            {
+              "agent": "eco_unk_1",
+              "lane": "unmanaged",
+              "source": "unmanaged",
+              "demoted": false,
+              "wall_s": 2.695292071904987
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
