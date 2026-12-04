@@ -6,3 +6,4 @@
 - Do not publish API keys, local profiles, raw recordings, downloaded datasets, reference solutions, model weights, or virtual environments. Generated artifacts belong in ignored directories.
 - Do not silently weaken replay checks or substitute cached tool results. Keep resource observation gaps and missing metrics visible.
 - Run `python motivation/trace/run_tests.py` after changing the recording toolkit. This suite uses local fixtures, not a model API.
+- Use the five engineering workloads (C++, Go, Rust, Node.js, DevOps) for new scheduler evaluations. Keep HotpotQA, shared retrieval services and retrieval latency out of workload selection and performance claims. Historical mixed runs remain archived.

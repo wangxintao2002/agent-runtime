@@ -48,7 +48,6 @@ for p in (ROOT, EXP2_DIR, EXP6_DIR):
         sys.path.append(str(p))
 
 import eco_workloads as ew  # noqa: E402
-from retrieval_pool import ManagedRetrievalPool  # noqa: E402
 from runtime.cgroup_manager import format_cpu_list, parse_cpu_range  # noqa: E402
 from runtime.claude_e2e_bench import (  # noqa: E402
     DEFAULT_QA_DATA,
@@ -253,6 +252,8 @@ def run_phase_shift_policy(
         gw: PolicyGateway | None = None
         try:
             ret_cg = rt.domain.qa_lane if pid != "os_shared" and pid != "global_fifo_k8" else rt.domain.fast_lane
+            from retrieval_pool import ManagedRetrievalPool
+
             ret_pool = ManagedRetrievalPool(
                 qa_cgroup=ret_cg,
                 qa_python=DEFAULT_QA_PYTHON,

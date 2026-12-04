@@ -74,6 +74,10 @@ python3 motivation/trace/workloads/multilang_devops/record_multilang_devops.py \
 
 ---
 
+当前调度评测使用五类工程任务。[96 并发复现步骤](../motivation/sustained96/PROTOCOL.md)
+
+旧版混合负载的命令对应历史版本 `ae2d43c`。
+
 ## 4. 核心系统压测全集复现命令
 
 运行前先绑定洁净 16 物理核变量与 FD 上限：

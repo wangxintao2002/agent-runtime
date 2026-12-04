@@ -1,28 +1,12 @@
 #!/usr/bin/env python3
-"""16-Physical-Core Zero-Shot Held-Out Evaluation on Newly Recorded DS v4.1 Flash Multi-Language + DevOps Traces.
-
-100% REAL LLM-recorded trajectories (ZERO scripted turns, ZERO runtime modifications after recording!):
-  - 20 newly recorded DeepSeek v4.1 Flash (`deepseek-flash[1m]`) Claude Code v2.1.310 tasks:
-      * 4 C++17 CMake+Ninja tasks (14 TUs each)
-      * 4 Go 1.26 multi-package tasks (11 packages each)
-      * 4 Rust 1.96 multi-crate Cargo workspace tasks (9 crates each, pure std offline)
-      * 4 Node.js v20 `node --test` ESM tasks (13 test files each)
-      * 4 DevOps incident triage tasks (`zstd -T0` + `sqlite3` + `jq`/`rg` + organic `./verify_incident.sh`)
-  - + 8 real recorded HotpotQA RAG tasks hitting a real 8-worker BM25+FAISS retrieval server
-  = 28 concurrent REAL `/home/wxt/.local/bin/claude` processes on 16 clean NUMA-1 physical cores.
-
-Evaluates 3 policies on identical recorded traces & pristine `workspace_initial` snapshots:
-  1. `baseline_claude_unmanaged`: Bare Linux OS (shared 16-core cgroup, no alignment, no isolation)
-  2. `rubik_style_reactive`:      Semantic-blind 250ms reactive CPU demotion (Huawei Rubik-style baseline)
-  3. `agentos_claude_managed`:    Full AgentOSRuntime (zero-shot held-out generalization)
-
-Also supports `--tight-mem-gib` (e.g. 8.0 or 10.0 GiB, swap=0) to measure real-LLM OOM survival!
-"""
+"""Replay recorded engineering tasks in real Claude Code processes on a fixed CPU and memory budget."""
 from __future__ import annotations
 
 import argparse
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -41,17 +25,13 @@ for p in (ROOT, EXP2_DIR, EXP6_DIR, TRACE_COMMON):
     if str(p) not in sys.path:
         sys.path.append(str(p))
 
-from retrieval_pool import ManagedRetrievalPool  # noqa: E402
-import trace_runner as exp2_runner  # noqa: E402
 
 from runtime.bench_phase_shift_ablation import PolicyGateway  # noqa: E402
 from runtime.cgroup_manager import parse_cpu_range  # noqa: E402
 from runtime.claude_e2e_bench import (  # noqa: E402
-    DEFAULT_QA_DATA,
     DEFAULT_QA_PYTHON,
     DEFAULT_QUALIFIED,
     _launch_real_claude,
-    _summarize_ret_records,
     _summarize_trial,
     _write_claude_settings,
     pct,
@@ -65,6 +45,7 @@ DEFAULT_RECORDING_DIR = ROOT / "motivation" / "trace" / "runs" / "multilang_devo
 
 
 def load_recorded_multilang_tasks(recording_dir: Path) -> list[dict[str, Any]]:
+    recording_dir = recording_dir.resolve(strict=True)
     manifest = json.loads((recording_dir / "manifest.json").read_text(encoding="utf-8"))
     tasks: list[dict[str, Any]] = []
     for entry in manifest["tasks"]:
@@ -91,13 +72,15 @@ def run_trial(
     cpus: list[int],
     numa_node: int,
     ml_tasks: list[dict[str, Any]],
-    qa_tasks_raw: list[dict[str, Any]],
     extra_corpus_raw: list[dict[str, Any]] | None = None,
     delay_scale: float,
     memory_max_gib: float,
     claude_bin: str,
     copies: int = 1,
     blind_auto: bool = False,
+    live_slots: int | None = None,
+    order_seed: int = 0,
+    steady_end_rank: int | None = None,
 ) -> dict[str, Any]:
     if mode == "baseline_claude_unmanaged":
         policy_id = "os_shared"
@@ -135,8 +118,13 @@ def run_trial(
     else:
         raise ValueError(f"Unknown mode: {mode}")
 
-    qa_specs = [exp2_runner.extract_task_spec(entry, str(DEFAULT_QA_PYTHON)) for entry in qa_tasks_raw]
-    extra_specs = [exp2_runner.extract_task_spec(entry, str(DEFAULT_QA_PYTHON)) for entry in (extra_corpus_raw or [])]
+    extra_specs = []
+    if extra_corpus_raw:
+        import trace_runner as exp2_runner
+
+        extra_specs = [exp2_runner.extract_task_spec(entry, str(DEFAULT_QA_PYTHON)) for entry in extra_corpus_raw]
+        if any(spec.family not in ("bcb", "swe") for spec in extra_specs):
+            raise ValueError("Optional corpus tasks must be engineering tasks")
 
     with tempfile.TemporaryDirectory(prefix=f"claude_ml_{mode}_r{rep}_") as td:
         tdp = Path(td)
@@ -152,20 +140,8 @@ def run_trial(
             reactive_trigger_s=0.25,
             **rt_kwargs,
         )
-        ret_pool: ManagedRetrievalPool | None = None
         gw: AgentOSClaudeGateway | None = None
         try:
-            if qa_specs:
-                ret_cg = rt.domain.lc_lane if (mode != "baseline_claude_unmanaged" and not blind_auto) else rt.domain.fast_lane
-                ret_pool = ManagedRetrievalPool(
-                    qa_cgroup=ret_cg,
-                    qa_python=DEFAULT_QA_PYTHON,
-                    qa_data=DEFAULT_QA_DATA,
-                    out_dir=tdp / "retrieval",
-                    num_workers=8,
-                )
-                ret_pool.start()
-
             gw = PolicyGateway(rt, policy_id=policy_id)
             staged: list[dict[str, Any]] = []
 
@@ -205,12 +181,13 @@ def run_trial(
                 sess_url = gw.register_session(sess_spec)
                 settings_p = work_root / "settings.json"
                 _write_claude_settings(settings_p, sess_url)
-                total_agents = len(interleaved_ml) + len(qa_specs) + len(extra_specs)
+                total_agents = len(interleaved_ml) + len(extra_specs)
                 arrival_win = 14.0 if total_agents >= 120 else (8.0 if total_agents >= 64 else (2.5 if copies == 1 else 4.0))
                 arrival_s = (idx / max(1, len(interleaved_ml) - 1)) * arrival_win
                 staged.append({
                     "sid": sid,
                     "instance_id": f"{tid}_c{copy_idx}",
+                    "trace_id": tid, "epoch": copy_idx, "source": task["source_dir"],
                     "family": fam,
                     "ws": ws,
                     "profile": work_root / "profile",
@@ -226,45 +203,10 @@ def run_trial(
                     "launch_cg": rt.domain.fast_lane,
                 })
 
-            # Stage real recorded HotpotQA agents hitting the real 8-worker BM25+FAISS server
-            for q_idx, sp in enumerate(qa_specs):
-                assert ret_pool is not None
-                work_root = tdp / f"qa_{q_idx:02d}"
-                ws, tmp_d, task_env = exp2_runner.stage_workspace(sp, work_root, ret_pool.url)
-                sid = f"qa_{q_idx:02d}"
-                turns = build_recorded_turns(sp.source_dir, ws, delay_scale=delay_scale)
-                sess_spec = SessionSpec(
-                    session_id=sid,
-                    agent_id=f"qa_{q_idx:02d}",
-                    task_group=("auto" if blind_auto else "lc"),
-                    turns=turns,
-                    delay_scale=delay_scale,
-                )
-                sess_url = gw.register_session(sess_spec)
-                settings_p = work_root / "settings.json"
-                _write_claude_settings(settings_p, sess_url)
-                total_agents = len(interleaved_ml) + len(qa_specs) + len(extra_specs)
-                qa_win = 14.0 if total_agents >= 120 else (8.0 if total_agents >= 64 else 2.5)
-                arrival_s = (q_idx / max(1, len(qa_specs) - 1)) * qa_win
-                staged.append({
-                    "sid": sid,
-                    "instance_id": sp.instance_id,
-                    "family": "qa",
-                    "ws": ws,
-                    "profile": work_root / "profile",
-                    "settings": settings_p,
-                    "sess_url": sess_url,
-                    "env": task_env,
-                    "prompt": (sp.source_dir / "prompt.txt").read_text(encoding="utf-8"),
-                    "arrival_s": arrival_s,
-                    "launch_cg": (rt.domain.lc_lane if (mode != "baseline_claude_unmanaged" and not blind_auto) else rt.domain.fast_lane),
-                })
-
             # Stage optional extra real recorded corpus tasks (BigCodeBench / SWE-rebench) for 160+ agent tests
             for e_idx, sp in enumerate(extra_specs):
                 work_root = tdp / f"ext_{e_idx:02d}_{sp.family}"
-                ret_url = ret_pool.url if ret_pool is not None else "http://127.0.0.1:9"
-                ws, tmp_d, task_env = exp2_runner.stage_workspace(sp, work_root, ret_url)
+                ws, tmp_d, task_env = exp2_runner.stage_workspace(sp, work_root, None)
                 sid = f"ext_{e_idx:02d}_{sp.family}"
                 turns = build_recorded_turns(sp.source_dir, ws, delay_scale=delay_scale)
                 sess_spec = SessionSpec(
@@ -277,11 +219,12 @@ def run_trial(
                 sess_url = gw.register_session(sess_spec)
                 settings_p = work_root / "settings.json"
                 _write_claude_settings(settings_p, sess_url)
-                ext_win = 14.0 if (len(interleaved_ml) + len(qa_specs) + len(extra_specs)) >= 120 else 8.0
+                ext_win = 14.0 if (len(interleaved_ml) + len(extra_specs)) >= 120 else 8.0
                 arrival_s = (e_idx / max(1, len(extra_specs) - 1)) * ext_win
                 staged.append({
                     "sid": sid,
                     "instance_id": sp.instance_id,
+                    "trace_id": sp.instance_id, "epoch": 0, "source": sp.source_dir,
                     "family": sp.family,
                     "ws": ws,
                     "profile": work_root / "profile",
@@ -293,15 +236,19 @@ def run_trial(
                     "launch_cg": rt.domain.fast_lane,
                 })
 
-            if ret_pool is not None:
-                ret_pool.reset_trial_telemetry()
+            if live_slots is not None:
+                if len(staged) <= 3 * live_slots:
+                    raise ValueError("Need more than three waves to measure the fixed middle interval")
+
             rt.telemetry.reset_baseline()
             t0 = time.monotonic()
+            measurement_start_unix = time.time()
 
             def _run_one(item: dict[str, Any]) -> dict[str, Any]:
-                if item["arrival_s"] > 0:
+                if live_slots is None and item["arrival_s"] > 0:
                     time.sleep(item["arrival_s"])
                 try:
+                    launch_s = time.monotonic() - t0
                     res = _launch_real_claude(
                         claude_bin=claude_bin,
                         target_cg=item["launch_cg"],
@@ -315,17 +262,38 @@ def run_trial(
                     )
                 finally:
                     gw.cleanup_session(item["sid"])
+                finished_s = time.monotonic() - t0
+                details = {}
+                if live_slots is not None:
+                    sess = gw.get_session(item["sid"])
+                    details.update(start_s=launch_s, end_s=finished_s,
+                                   expected_turns=len(sess.turns), replayed_turns=sess.turn_idx,
+                                   extra_requests=sess.extra_requests)
+                    if item["family"] == "bcb":
+                        evidence = Path(item["env"]["BCB_TOOL_EVIDENCE"])
+                        sol = item["ws"] / "solution.py"
+                        last = None
+                        if evidence.exists() and sol.is_file():
+                            final_hash = hashlib.sha256(sol.read_bytes()).hexdigest()
+                            for line in evidence.read_text().splitlines():
+                                row = json.loads(line)
+                                if row.get("candidate_sha256") == final_hash:
+                                    last = row["report"].get("success")
+                        details["final_bcb_test_passed"] = last
                 return {
-                    "instance_id": item["instance_id"],
+                    **details, "instance_id": item["instance_id"],
+                    "session_id": item["sid"],
                     "task_group": item["family"],
                     **res,
                 }
 
-            with ThreadPoolExecutor(max_workers=len(staged)) as ex:
-                futs = [ex.submit(_run_one, item) for item in staged]
-                outcomes = [f.result() for f in futs]
+            if live_slots is not None:
+                from runtime.sustained import drive_closed_loop
+                outcomes = drive_closed_loop(staged, _run_one, live_slots, order_seed, mode)
+            else:
+                with ThreadPoolExecutor(max_workers=len(staged)) as ex:
+                    outcomes = list(ex.map(_run_one, staged))
             makespan_s = time.monotonic() - t0
-            ret_stats = _summarize_ret_records(ret_pool.drain_trial_telemetry()) if ret_pool is not None else {}
 
             summary = _summarize_trial(
                 suite=f"multilang_mem{int(memory_max_gib)}g",
@@ -335,8 +303,50 @@ def run_trial(
                 agent_outcomes=outcomes,
                 gw=gw,
                 rt=rt,
-                ret_stats=ret_stats,
+                ret_stats=None,
             )
+            if live_slots is not None:
+                from runtime.sustained import summarize_sustained
+                original = {item["sid"]: item["source"] for item in staged}
+                workspaces = {item["sid"]: item["ws"] for item in staged}
+                expected_files = {}
+                observed = defaultdict(Counter)
+                failures = Counter()
+                for record in gw.call_records:
+                    observed[record.session_id][record.tool_name] += 1
+                    failures[record.session_id] += int(record.failed)
+                for row in outcomes:
+                    source = original[row["session_id"]]
+                    if source not in expected_files:
+                        original_ws = source / "workspace"
+                        if row["task_group"] == "devops":
+                            files = [f.name for f in original_ws.glob("*.json")
+                                     if not (source/"workspace_initial"/f.name).exists()]
+                        elif (original_ws/".git").exists():
+                            names = subprocess.check_output(
+                                ["git", "--no-optional-locks", "-C", str(original_ws),
+                                 "diff", "--name-only", "-z", "HEAD", "--"])
+                            files = [os.fsdecode(f) for f in names.split(b"\0") if f]
+                        else:
+                            files = []
+                        expected_files[source] = {f: ((original_ws/f).read_bytes()
+                                                   if (original_ws/f).is_file() else None) for f in files}
+                    workspace = workspaces[row["session_id"]]
+                    target = expected_files[source]
+                    row["recorded_output_match"] = (all(
+                        ((workspace/f).read_bytes() if (workspace/f).is_file() else None) == contents
+                        for f, contents in target.items()) if target else None)
+                    expected = Counter()
+                    with (source / "events.jsonl").open() as events:
+                        for raw in events:
+                            payload = json.loads(raw).get("payload") or {}
+                            if payload.get("hook_event_name") == "PreToolUse":
+                                expected[payload["tool_name"]] += 1
+                    row["tool_counts_match"] = expected == observed[row["session_id"]]
+                    row["failed_tool_calls"] = failures[row["session_id"]]
+                summary["measurement_start_unix"] = measurement_start_unix
+                summary["sustained"] = summarize_sustained(outcomes, live_slots, steady_end_rank)
+                summary["outcomes"] = outcomes
             # Add extra detail: per-family bash stats, queue wait vs exec split & top slow calls
             bash_recs = [r for r in gw.call_records if r.tool_name == "Bash"]
             fam_bash: dict[str, list[Any]] = {}
@@ -377,8 +387,6 @@ def run_trial(
         finally:
             if gw is not None:
                 gw.close()
-            if ret_pool is not None:
-                ret_pool.stop()
             rt.close()
 
 
@@ -391,8 +399,6 @@ def aggregate_by_mode(trials: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
         def mean_k(k: str) -> float:
             return round(statistics.mean(float(x[k]) for x in lst), 3)
 
-        ret_p95s = [float(x.get("retrieval_stats", {}).get("p95_ms", 0.0)) for x in lst]
-        ret_errs = sum(int(x.get("retrieval_stats", {}).get("errors", 0)) for x in lst)
 
         groups = sorted({g for x in lst for g in x.get("agent_wall_by_group", {}).keys()})
         group_means = {
@@ -405,13 +411,10 @@ def aggregate_by_mode(trials: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
             "failed_claude_agents_total": sum(int(x["failed_claude_agents"]) for x in lst),
             "oom_kills_total": sum(int(x["oom_kills"]) for x in lst),
             "escapes_total": sum(int(x["escapes"]) for x in lst),
-            "retrieval_errors_total": ret_errs,
             "makespan_s": mean_k("makespan_s"),
             "agent_wall_mean_s": mean_k("agent_wall_mean_s"),
             "agent_wall_p95_s": mean_k("agent_wall_p95_s"),
             "agent_wall_by_group_mean_s": group_means,
-            "qa_bash_p95_ms": mean_k("qa_bash_p95_ms"),
-            "retrieval_http_p95_ms": round(statistics.mean(ret_p95s), 2),
             "light_bash_p95_ms": mean_k("light_bash_p95_ms"),
             "heavy_bash_mean_s": mean_k("heavy_bash_mean_s"),
             "heavy_bash_p95_s": mean_k("heavy_bash_p95_s"),
@@ -439,7 +442,6 @@ def main() -> None:
     p.add_argument("--numa-node", type=int, default=1)
     p.add_argument("--modes", nargs="+", default=["baseline_claude_unmanaged", "rubik_style_reactive", "agentos_claude_managed"])
     p.add_argument("--repeats", type=int, default=2)
-    p.add_argument("--n-qa", type=int, default=8)
     p.add_argument("--n-bcb", type=int, default=0)
     p.add_argument("--n-swe", type=int, default=0)
     p.add_argument("--copies", type=int, default=1)
@@ -455,7 +457,6 @@ def main() -> None:
     claude_ver = subprocess.check_output([claude_bin, "--version"], text=True).strip()
     cpus = parse_cpu_range(args.cpus)
     ml_tasks = load_recorded_multilang_tasks(args.recording_dir)
-    qa_raw = [t for t in select_corpus_tasks(DEFAULT_QUALIFIED, n_per_family=args.n_qa) if t["family"] == "qa"][:args.n_qa] if args.n_qa > 0 else []
     bcb_raw = [t for t in select_corpus_tasks(DEFAULT_QUALIFIED, n_per_family=args.n_bcb) if t["family"] == "bcb"][:args.n_bcb] if args.n_bcb > 0 else []
     swe_raw = [t for t in select_corpus_tasks(DEFAULT_QUALIFIED, n_per_family=args.n_swe) if t["family"] == "swe"][:args.n_swe] if args.n_swe > 0 else []
     extra_raw = bcb_raw + swe_raw
@@ -464,8 +465,8 @@ def main() -> None:
     print(
         f"=== Zero-Shot Held-Out Real-LLM Multi-Language + DevOps Benchmark ===\n"
         f"  Claude CLI: {claude_ver} | CPUs: {len(cpus)} clean physical cores (NUMA {args.numa_node})\n"
-        f"  Recorded DS v4.1 Flash tasks: {len(ml_tasks)} (copies={args.copies}) + Real QA: {len(qa_raw)} "
-        f"+ BCB: {len(bcb_raw)} + SWE: {len(swe_raw)} => {len(ml_tasks) * args.copies + len(qa_raw) + len(extra_raw)} concurrent real Claude Code sessions\n"
+        f"  Recorded DS v4.1 Flash tasks: {len(ml_tasks)} (copies={args.copies}) "
+        f"+ BCB: {len(bcb_raw)} + SWE: {len(swe_raw)} => {len(ml_tasks) * args.copies + len(extra_raw)} concurrent real Claude Code sessions\n"
         f"  Delay scale: {args.delay_scale}x | Memory ceiling: {args.memory_max_gib:.1f} GiB (swap=0) | Modes: {args.modes} | Repeats: {args.repeats}",
         flush=True,
     )
@@ -481,7 +482,6 @@ def main() -> None:
                 cpus=cpus,
                 numa_node=args.numa_node,
                 ml_tasks=ml_tasks,
-                qa_tasks_raw=qa_raw,
                 extra_corpus_raw=extra_raw,
                 delay_scale=args.delay_scale,
                 memory_max_gib=args.memory_max_gib,
@@ -490,12 +490,11 @@ def main() -> None:
                 blind_auto=args.blind_auto,
             )
             trials.append(res)
-            ret_p95 = res.get("retrieval_stats", {}).get("p95_ms", 0.0)
             print(
                 f"  DONE mode={mode:25s} rep={rep} fail={res['failed_claude_agents']} oom={res['oom_kills']} "
                 f"esc={res['escapes']} make={res['makespan_s']:5.2f}s wall={res['agent_wall_mean_s']:5.2f}s "
                 f"heavy={res['heavy_bash_mean_s']:4.2f}s(p95={res['heavy_bash_p95_s']:4.2f}s) "
-                f"retP95={ret_p95:6.1f}ms RAM={res['peak_memory_gib']:5.2f}G PIDs={res['peak_pids']:4d} "
+                f"RAM={res['peak_memory_gib']:5.2f}G PIDs={res['peak_pids']:4d} "
                 f"PSI={res['cpu_psi_some_pct']:4.1f}% dem={res['reactive_demotions']} BP={res['backpressure_events']} "
                 f"hookP95={res['hook_overhead_p95_ms']:.3f}ms",
                 flush=True,
@@ -511,7 +510,6 @@ def main() -> None:
         "memory_max_gib": args.memory_max_gib,
         "n_ml_tasks": len(ml_tasks),
         "copies": args.copies,
-        "n_qa_tasks": len(qa_raw),
         "repeats": args.repeats,
         "aggregate": agg,
         "trials": trials,
@@ -526,7 +524,7 @@ def main() -> None:
                 f"  [AGG] {m:25s} fail={a['failed_claude_agents_total']} oom={a['oom_kills_total']} "
                 f"make={a['makespan_s']:5.2f}s wall={a['agent_wall_mean_s']:5.2f}s "
                 f"heavy={a['heavy_bash_mean_s']:4.2f}s(p95={a['heavy_bash_p95_s']:4.2f}s) "
-                f"retP95={a['retrieval_http_p95_ms']:6.1f}ms RAM={a['peak_memory_gib']:5.2f}G "
+                f"RAM={a['peak_memory_gib']:5.2f}G "
                 f"PIDs={a['peak_pids']:6.1f} PSI={a['cpu_psi_some_pct']:4.1f}%",
                 flush=True,
             )

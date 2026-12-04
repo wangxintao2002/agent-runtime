@@ -38,8 +38,6 @@ for p in (ROOT, EXP2_DIR, EXP6_DIR, TRACE_COMMON):
 
 import eco_workloads as ew  # noqa: E402
 from launch import MODEL, child_environment  # noqa: E402
-from retrieval_pool import ManagedRetrievalPool  # noqa: E402
-import trace_runner as exp2_runner  # noqa: E402
 
 from runtime.cgroup_manager import parse_cpu_range  # noqa: E402
 from runtime.claude_gateway import (  # noqa: E402
@@ -196,7 +194,7 @@ def _summarize_trial(
     pred_us = [r.predict_us for r in bash_recs if r.predict_us > 0]
     failed_agents = [ao for ao in agent_outcomes if ao["returncode"] != 0]
 
-    return {
+    summary = {
         "suite": suite,
         "mode": mode,
         "rep": rep,
@@ -212,15 +210,12 @@ def _summarize_trial(
         },
         "total_tool_calls": len(recs),
         "total_bash_calls": len(bash_recs),
-        "qa_bash_p50_ms": round(pct([r.wall_s * 1000 for r in qa_bash], 50), 1),
-        "qa_bash_p95_ms": round(pct([r.wall_s * 1000 for r in qa_bash], 95), 1),
         "light_bash_p95_ms": round(pct([r.wall_s * 1000 for r in light_bash], 95), 1),
         "heavy_bash_mean_s": round(statistics.mean([r.wall_s for r in heavy_bash]), 3) if heavy_bash else 0.0,
         "heavy_bash_p95_s": round(pct([r.wall_s for r in heavy_bash], 95), 3) if heavy_bash else 0.0,
         "hook_overhead_p50_ms": round(pct(hook_ms, 50), 3),
         "hook_overhead_p95_ms": round(pct(hook_ms, 95), 3),
         "predictor_p95_us": round(pct(pred_us, 95), 1),
-        "retrieval_stats": ret_stats or {},
         "total_cpu_s": tel["cpu_s"],
         "cpu_psi_some_pct": tel["cpu_psi_some_pct"],
         "mem_psi_some_pct": tel["mem_psi_some_pct"],
@@ -243,6 +238,13 @@ def _summarize_trial(
             for r in unknown_recs
         ],
     }
+    if ret_stats is not None:
+        summary.update({
+            "qa_bash_p50_ms": round(pct([r.wall_s * 1000 for r in qa_bash], 50), 1),
+            "qa_bash_p95_ms": round(pct([r.wall_s * 1000 for r in qa_bash], 95), 1),
+            "retrieval_stats": ret_stats or {},
+        })
+    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +280,8 @@ def run_corpus_trial(
     claude_bin: str,
 ) -> dict[str, Any]:
     managed = (mode == "agentos_claude_managed")
+    import trace_runner as exp2_runner
+
     specs = [exp2_runner.extract_task_spec(entry, str(DEFAULT_QA_PYTHON)) for entry in tasks_raw]
 
     with tempfile.TemporaryDirectory(prefix=f"claude_corpus_{mode}_r{rep}_") as td:
@@ -300,6 +304,8 @@ def run_corpus_trial(
         try:
             # Start REAL 8-worker BM25+FAISS retrieval service inside qa_lane (managed) or fast_lane (unmanaged)
             ret_cg = rt.domain.qa_lane if managed else rt.domain.fast_lane
+            from retrieval_pool import ManagedRetrievalPool
+
             ret_pool = ManagedRetrievalPool(
                 qa_cgroup=ret_cg,
                 qa_python=DEFAULT_QA_PYTHON,
@@ -448,6 +454,8 @@ def run_cross_eco_trial(
         gw: AgentOSClaudeGateway | None = None
         try:
             ret_cg = rt.domain.qa_lane if managed else rt.domain.fast_lane
+            from retrieval_pool import ManagedRetrievalPool
+
             ret_pool = ManagedRetrievalPool(
                 qa_cgroup=ret_cg,
                 qa_python=DEFAULT_QA_PYTHON,

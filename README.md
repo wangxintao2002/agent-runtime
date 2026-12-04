@@ -9,6 +9,8 @@
 
 ---
 
+当前调度实验使用 C++、Go、Rust、Node.js 和 DevOps 的真实录制轨迹，在 96 并发持续补位下对比 Linux 默认调度与 AgentOS。[实验口径和复现入口](motivation/sustained96/PROTOCOL.md)
+
 ## 仓库结构
 
 ```text
