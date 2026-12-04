@@ -54,6 +54,14 @@ class TestRuntimeE2ECgroup(unittest.TestCase):
                 self.assertEqual(r_light.lane, "fast")
                 self.assertFalse(r_light.demoted)
 
+                # 1b. Pure I/O/sleep wait exceeding 150ms wall time with ~0s CPU MUST NOT trigger false demotion!
+                r_io = rt.run_tool(
+                    ToolRequest(call_id="l_io", agent_id="a1", task_group="auto", tool_name="Bash", command="sleep 0.30", cwd=ws)
+                )
+                self.assertTrue(r_io.ok)
+                self.assertEqual(r_io.lane, "fast")
+                self.assertFalse(r_io.demoted, "Low-CPU sleep/IO wait must NOT be falsely demoted by wall time!")
+
                 # 2. First call to unknown `./mystery_heavy.sh`: enters fast lane -> caught by 150ms Reactive fallback!
                 r_m1 = rt.run_tool(
                     ToolRequest(call_id="m1", agent_id="a2", task_group="code", tool_name="Bash", command="./mystery_heavy.sh", cwd=ws)

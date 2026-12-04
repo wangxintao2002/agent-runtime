@@ -128,6 +128,51 @@ class TestPreExecPredictor(unittest.TestCase):
         snap = p.stats_snapshot()
         self.assertLess(snap["decision_p95_us"], 1000.0, f"Predictor P95 too slow: {snap['decision_p95_us']} us")
 
+    def test_low_cpu_cfs_delayed_demotion_does_not_pollute_light_signature(self) -> None:
+        p = PreExecPredictor()
+        # Even if a lightweight shell command (`jq`) waited 0.40s wall time under CFS load with `demoted=True`,
+        # its tiny actual CPU consumption (0.03s) must NOT promote `jq` to heavy/low_parallel!
+        r1 = _req("jq '.status' logs/a.jsonl", agent="a1", group="auto")
+        d1 = p.predict(r1)
+        self.assertFalse(d1.is_heavy)
+        p.observe_completion(r1, d1, wall_s=0.40, cpu_s=0.03, peak_pids=1, peak_mem_mib=12.0, demoted=True)
+        d2 = p.predict(_req("jq '.status' logs/b.jsonl", agent="a2", group="auto"))
+        self.assertFalse(d2.is_heavy)
+        self.assertEqual(d2.scaling_class, "light")
+
+    def test_cold_vs_incremental_and_workspace_scale_duration_prediction(self) -> None:
+        import tempfile
+
+        p = PreExecPredictor()
+        with tempfile.TemporaryDirectory() as td_small, tempfile.TemporaryDirectory() as td_large:
+            ws_small = Path(td_small)
+            ws_large = Path(td_large)
+            (ws_small / "src").mkdir()
+            for i in range(4):
+                (ws_small / "src" / f"m{i}.cpp").write_text("// s", encoding="utf-8")
+            (ws_large / "src").mkdir()
+            for i in range(20):
+                (ws_large / "src" / f"m{i}.cpp").write_text("// l", encoding="utf-8")
+
+            # Cold-start: larger workspace gets higher duration estimate before any observation
+            r_small_cold = ToolRequest("c1", "a_s", "auto", "Bash", "ninja -C build", ws_small)
+            r_large_cold = ToolRequest("c2", "a_l", "auto", "Bash", "ninja -C build", ws_large)
+            ds_cold = p.predict(r_small_cold)
+            dl_cold = p.predict(r_large_cold)
+            self.assertTrue(ds_cold.dur_key.endswith("@cold"))
+            self.assertTrue(dl_cold.dur_key.endswith("@cold"))
+            self.assertLess(ds_cold.estimated_exec_s, dl_cold.estimated_exec_s)
+
+            # Observe a long cold build (10s) on the large workspace -> learns normalized cold duration
+            p.observe_completion(r_large_cold, dl_cold, wall_s=10.0, cpu_s=16.0, peak_pids=6, peak_mem_mib=200.0, demoted=False)
+
+            # Once `build/build.ninja` exists, subsequent rebuild switches to `@inc` with much shorter estimate!
+            (ws_large / "build").mkdir()
+            (ws_large / "build" / "build.ninja").write_text("# ninja", encoding="utf-8")
+            dl_inc = p.predict(ToolRequest("c3", "a_l", "auto", "Bash", "ninja -C build", ws_large))
+            self.assertTrue(dl_inc.dur_key.endswith("@inc"))
+            self.assertLess(dl_inc.estimated_exec_s, dl_cold.estimated_exec_s)
+
 
 if __name__ == "__main__":
     unittest.main()

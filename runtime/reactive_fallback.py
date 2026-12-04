@@ -16,22 +16,24 @@ import threading
 import time
 from typing import Any
 
-from runtime.cgroup_manager import migrate_pgid_to_cgroup, sample_pgid_usage
+from runtime.cgroup_manager import migrate_pgid_to_cgroup, sample_pgid_metrics
 
 
 class ReactiveFallbackMonitor:
-    """Background guardian for fast-lane processes + lightweight per-pgid peak usage sampler."""
+    """Background guardian for fast-lane processes + zero-fork `/proc` CPU/RSS/PID sampler."""
 
     def __init__(
         self,
         demote_cgroup: Path,
         trigger_s: float = 0.25,
         pid_burst_threshold: int = 8,
+        mem_burst_mib: float = 512.0,
         poll_s: float = 0.05,
     ) -> None:
         self.demote_cgroup = demote_cgroup
         self.trigger_s = trigger_s
         self.pid_burst_threshold = pid_burst_threshold
+        self.mem_burst_mib = mem_burst_mib
         self.poll_s = poll_s
 
         self._lock = threading.Lock()
@@ -92,7 +94,6 @@ class ReactiveFallbackMonitor:
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            now = time.monotonic()
             with self._lock:
                 snapshot = [(pid, info["proc"], info["start_s"], info["allow_demote"], info["demoted"]) for pid, info in self._tracked.items()]
                 ext_snap = [
@@ -102,20 +103,22 @@ class ReactiveFallbackMonitor:
 
             to_demote: list[int] = []
             usage_updates: list[tuple[int, int, float]] = []
-            for pid, proc, start_s, allow_demote, already_demoted in snapshot:
+            for pid, proc, _start_s, allow_demote, _already_demoted in snapshot:
                 if proc.poll() is not None:
                     continue
-                n_pids, rss_mib = sample_pgid_usage(pid)
+                n_pids, rss_mib, cpu_s = sample_pgid_metrics(pid)
                 if n_pids > 0:
                     usage_updates.append((pid, n_pids, rss_mib))
                 if allow_demote and (
-                    (now - start_s) >= self.trigger_s or n_pids >= self.pid_burst_threshold
+                    cpu_s >= self.trigger_s
+                    or n_pids >= self.pid_burst_threshold
+                    or rss_mib >= self.mem_burst_mib
                 ):
                     to_demote.append(pid)
 
             ext_to_demote: list[tuple[str, int]] = []
             ext_usage_updates: list[tuple[str, int | None, int, float]] = []
-            for cid, pidfile, pgid, start_s, allow_demote, already_demoted in ext_snap:
+            for cid, pidfile, pgid, _start_s, allow_demote, _already_demoted in ext_snap:
                 resolved = pgid
                 if resolved is None and pidfile.exists():
                     try:
@@ -126,11 +129,13 @@ class ReactiveFallbackMonitor:
                         pass
                 if resolved is None:
                     continue
-                n_pids, rss_mib = sample_pgid_usage(resolved)
+                n_pids, rss_mib, cpu_s = sample_pgid_metrics(resolved)
                 if n_pids > 0:
                     ext_usage_updates.append((cid, resolved, n_pids, rss_mib))
                     if allow_demote and (
-                        (now - start_s) >= self.trigger_s or n_pids >= self.pid_burst_threshold
+                        cpu_s >= self.trigger_s
+                        or n_pids >= self.pid_burst_threshold
+                        or rss_mib >= self.mem_burst_mib
                     ):
                         ext_to_demote.append((cid, resolved))
 

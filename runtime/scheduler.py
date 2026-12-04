@@ -73,16 +73,20 @@ class AdaptiveParallelGate:
         total_cpus: int,
         enable_memory_backpressure: bool = True,
         peer_window_s: float = 4.0,
+        aging_rate: float = 1.0,
     ) -> None:
         self.max_slots = max(1, int(max_slots))
         self.total_cpus = max(1, int(total_cpus))
         self.enable_memory_backpressure = enable_memory_backpressure
         self.peer_window_s = peer_window_s
+        self.aging_rate = max(0.0, float(aging_rate))
 
         self._cond = threading.Condition()
         self._active = 0
         self._waiting = 0
         self._allocated_tokens = 0
+        self._waiters: dict[int, tuple[float, float]] = {}  # ticket -> (enqueue_ts, est_exec_s)
+        self._next_ticket = 0
         self._recent_agents: dict[str, float] = {}  # agent_id -> last heavy timestamp
         self._llm_waiting: set[str] = set()
         self.backpressure_events = 0
@@ -114,10 +118,9 @@ class AdaptiveParallelGate:
         # true-parallel tool receives >= 2 cores and NEVER degenerates into serial `p=1` (Exp 6a).
         two_core_cap = max(1, eff_tokens // 2)
         if m_scale >= 0.99:
-            # Abundant RAM (< 65%): Bounded Processor Sharing prevents M/G/K heavy-tail HOL blocking
-            # (short parallel tools never stall behind long builds), while per-job alignment caps each
-            # job cleanly at `p = eff_tokens // min(peers, two_core_cap) >= 2`.
-            k_cap = max(self.max_slots, budget)
+            # Abundant RAM (< 65%): core-saturating bounded concurrency (~75% of heavy budget, >= max_slots)
+            # paired with Aging-SJF keeps all heavy cores utilized without thrashing light clean-core bursts.
+            k_cap = max(self.max_slots, int(round(budget * 0.75)))
         elif m_scale >= 0.70:
             k_cap = max(1, min(self.max_slots, two_core_cap, int(round(self.max_slots * 0.75))))
         elif m_scale >= 0.40:
@@ -128,14 +131,37 @@ class AdaptiveParallelGate:
             eff_tokens = min(eff_tokens, 2)
         return eff_tokens, k_cap, m_scale
 
+    def _is_best_waiter_locked(self, ticket: int, now: float) -> bool:
+        """Aging-SJF head selection: lower `est_exec_s - aging_rate * wait_s` (tie-broken by ticket) wins.
+
+        Properties:
+          - Equal `est_exec_s` -> reduces identically to strict FIFO (zero lock-barging).
+          - Shorter jobs jump ahead of long builds (eliminates M/G/K head-of-line blocking).
+          - Linear aging guarantees bounded wait and strictly zero starvation for long builds.
+        """
+        best_key: tuple[float, int] | None = None
+        best_ticket = -1
+        for tk, (enq_s, est_s) in self._waiters.items():
+            score = est_s - self.aging_rate * max(0.0, now - enq_s)
+            key = (score, tk)
+            if best_key is None or key < best_key:
+                best_key = key
+                best_ticket = tk
+        return best_ticket == ticket
+
     def acquire(
         self,
         agent_id: str,
         budget_fn: Callable[[], int],
         mem_ratio_fn: Callable[[], float],
+        est_exec_s: float = 2.0,
     ) -> int:
-        """Wait until memory & slot budget allow admission; return dynamically aligned parallelism `p`."""
+        """Wait in Aging-SJF order until memory & slot budget allow admission; return aligned `p`."""
+        clamped_est = max(0.25, min(60.0, float(est_exec_s)))
         with self._cond:
+            ticket = self._next_ticket
+            self._next_ticket += 1
+            self._waiters[ticket] = (time.monotonic(), clamped_est)
             self._waiting += 1
             noted_bp = False
             try:
@@ -148,10 +174,10 @@ class AdaptiveParallelGate:
                         self.backpressure_events += 1
                         noted_bp = True
 
-                    # Admit when under k_cap AND (not memory-throttled OR token headroom available OR pool empty)
+                    now = time.monotonic()
+                    is_best = self._is_best_waiter_locked(ticket, now)
                     mem_blocked = (m_scale < 0.75 and self._active >= 1 and self._allocated_tokens >= eff_tokens)
-                    if self._active < k_cap and not mem_blocked:
-                        now = time.monotonic()
+                    if is_best and self._active < k_cap and not mem_blocked:
                         # `self._waiting` already includes self; count live active+waiting and recent local peers
                         peers = max(
                             1,
@@ -174,10 +200,13 @@ class AdaptiveParallelGate:
                         self.last_allocated_p = fair_p
                         return fair_p
 
-                    # Timed wait ensures waiting jobs re-check live memory watermarks every 50 ms
+                    # Timed wait ensures waiting jobs re-check aging scores & memory watermarks every 50 ms
                     self._cond.wait(timeout=0.05)
             finally:
                 self._waiting -= 1
+                self._waiters.pop(ticket, None)
+                # Wake next highest-priority waiter immediately after admission
+                self._cond.notify_all()
 
     def release(self, allocated_p: int) -> None:
         with self._cond:
@@ -282,7 +311,7 @@ class AgentOSRuntime:
     # --- Unified lane admission & release (shared by `run_tool` and `claude_gateway`) ---
 
     def acquire_lane(
-        self, req: ToolRequest, pred_heavy: bool, scaling_class: str
+        self, req: ToolRequest, pred_heavy: bool, scaling_class: str, est_exec_s: float = 2.0
     ) -> tuple[str, Path, int | None, int, bool]:
         """Select lane, apply adaptive concurrency/memory admission, return:
         `(lane_name, target_cgroup, aligned_p, held_tokens, allow_reactive_demote)`.
@@ -302,6 +331,7 @@ class AgentOSRuntime:
                 agent_id=req.agent_id,
                 budget_fn=self.macro.current_heavy_budget,
                 mem_ratio_fn=lambda: self.telemetry.live_mem_ratio(fresh=True),
+                est_exec_s=est_exec_s,
             )
             aligned_p = p_tokens if self.enable_alignment else None
             return "heavy_parallel", self.domain.heavy_shared, aligned_p, p_tokens, False
@@ -324,7 +354,7 @@ class AgentOSRuntime:
         t_arrive = time.monotonic()
 
         lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.acquire_lane(
-            req, pred.is_heavy, pred.scaling_class
+            req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s
         )
         t_admit = time.monotonic()
 

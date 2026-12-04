@@ -91,11 +91,13 @@ class SessionSpec:
     delay_scale: float = 1.0
     turn_idx: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
+    extra_requests: int = 0
 
 
 def build_recorded_turns(source_dir: Path, workspace: Path, delay_scale: float = 1.0) -> list[list[tuple[float, bytes]]]:
     """Load real recorded `/anthropic/v1/messages` SSE turns from a 537-corpus task directory."""
-    original_ws = source_dir / "workspace"
+    original_ws = source_dir.resolve(strict=True) / "workspace"
+    workspace = workspace.resolve()
     folders = sorted((source_dir / "requests").glob("[0-9][0-9][0-9][0-9]"))
     turns: list[list[tuple[float, bytes]]] = []
     for folder in folders:
@@ -311,6 +313,7 @@ class AgentOSClaudeGateway:
                 frames = sess.turns[idx]
                 sess.turn_idx += 1
             else:
+                sess.extra_requests += 1
                 # Graceful fallback end_turn if Claude asks an extra follow-up turn
                 frames = build_scripted_turns([], final_delay_s=0.0, final_text="Done.")[-1]
 
@@ -386,7 +389,7 @@ class AgentOSClaudeGateway:
             t_after_pred = time.monotonic()
 
             lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.rt.acquire_lane(
-                req, pred.is_heavy, pred.scaling_class
+                req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s
             )
             t_admit = time.monotonic()
             queue_wait_ms = max(0.0, (t_admit - t_after_pred) * 1000.0)

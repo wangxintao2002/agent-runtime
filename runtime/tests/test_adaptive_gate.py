@@ -106,6 +106,93 @@ class TestAdaptiveParallelGate(unittest.TestCase):
         self.assertTrue(admitted.wait(timeout=1.0))
         t.join(timeout=1.0)
 
+    def test_fifo_ticket_order_eliminates_lock_barging(self) -> None:
+        gate = AdaptiveParallelGate(max_slots=4, total_cpus=16, enable_memory_backpressure=True)
+        # Hold the sole slot at emergency memory watermark (k_cap=1) so all waiters queue deterministically.
+        p0 = gate.acquire("holder", lambda: 16, lambda: 0.90)
+        order: list[int] = []
+        order_lock = threading.Lock()
+        threads: list[threading.Thread] = []
+
+        def _waiter(idx: int) -> None:
+            p = gate.acquire(f"w{idx}", lambda: 16, lambda: 0.90)
+            with order_lock:
+                order.append(idx)
+            # Brief work inside the gate before handing off to next FIFO ticket
+            time.sleep(0.01)
+            gate.release(p)
+
+        for idx in range(6):
+            t = threading.Thread(target=_waiter, args=(idx,), daemon=True)
+            t.start()
+            threads.append(t)
+            # Wait until this thread has joined `_waiters` before launching the next
+            deadline = time.monotonic() + 1.0
+            while len(gate._waiters) < idx + 1 and time.monotonic() < deadline:
+                time.sleep(0.002)
+            self.assertEqual(len(gate._waiters), idx + 1)
+
+        gate.release(p0)
+        for t in threads:
+            t.join(timeout=3.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(order, [0, 1, 2, 3, 4, 5])
+
+    def test_aging_sjf_admits_short_tool_before_long_build(self) -> None:
+        gate = AdaptiveParallelGate(max_slots=4, total_cpus=16, enable_memory_backpressure=True, aging_rate=1.0)
+        p0 = gate.acquire("holder", lambda: 16, lambda: 0.90)
+        order: list[str] = []
+        order_lock = threading.Lock()
+
+        def _waiter(name: str, est: float) -> None:
+            p = gate.acquire(name, lambda: 16, lambda: 0.90, est_exec_s=est)
+            with order_lock:
+                order.append(name)
+            time.sleep(0.01)
+            gate.release(p)
+
+        # Queue a 12s long build FIRST, then a 1.5s short test SECOND -> short test must run first!
+        t_long = threading.Thread(target=_waiter, args=("long_12s", 12.0), daemon=True)
+        t_long.start()
+        deadline = time.monotonic() + 1.0
+        while len(gate._waiters) < 1 and time.monotonic() < deadline:
+            time.sleep(0.002)
+
+        t_short = threading.Thread(target=_waiter, args=("short_1.5s", 1.5), daemon=True)
+        t_short.start()
+        deadline = time.monotonic() + 1.0
+        while len(gate._waiters) < 2 and time.monotonic() < deadline:
+            time.sleep(0.002)
+
+        gate.release(p0)
+        t_long.join(timeout=2.0)
+        t_short.join(timeout=2.0)
+        self.assertEqual(order, ["short_1.5s", "long_12s"])
+
+    def test_aging_sjf_prevents_starvation_of_long_build(self) -> None:
+        gate = AdaptiveParallelGate(max_slots=4, total_cpus=16, enable_memory_backpressure=True, aging_rate=1.0)
+        now = time.monotonic()
+        # Simulate a 10s build that has already waited 9.5s (score = 0.5) vs a fresh 1.5s tool (score = 1.5)
+        with gate._cond:
+            gate._waiters[1] = (now - 9.5, 10.0)
+            gate._waiters[2] = (now, 1.5)
+            self.assertTrue(gate._is_best_waiter_locked(1, now))
+            self.assertFalse(gate._is_best_waiter_locked(2, now))
+            gate._waiters.clear()
+
+    def test_abundant_ram_widened_bounded_processor_sharing(self) -> None:
+        gate = AdaptiveParallelGate(max_slots=8, total_cpus=16, enable_memory_backpressure=True)
+        # Under abundant RAM (25%), core-saturating k_cap = max(8, round(14 * 0.75)) = 10 heavy tools admit
+        # immediately while still aligning each tool cleanly to `p >= 2` (preventing thread explosion).
+        t0 = time.monotonic()
+        held = [gate.acquire(f"h{i}", lambda: 14, lambda: 0.25) for i in range(10)]
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.25)
+        self.assertTrue(all(p >= 2 for p in held))
+        self.assertEqual(held[-1], 2)
+        for p in held:
+            gate.release(p)
+
 
 if __name__ == "__main__":
     unittest.main()

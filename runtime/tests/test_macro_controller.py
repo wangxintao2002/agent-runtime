@@ -68,6 +68,41 @@ class TestMacroBudgetController(unittest.TestCase):
         self.assertEqual(len(mc.compute_desired_heavy_cpus()), 16)
         self.assertEqual(mc.proactive_reclaim_count, 1)
 
+    def test_unlabeled_fast_latency_does_not_trigger_lc_50pct_burst(self) -> None:
+        cpus16 = list(range(16))
+        mc = MacroBudgetController(
+            domain=None, total_cpus=cpus16, soft_reserve_frac=0.35, max_reserve_frac=0.50, hysteresis_s=0.05
+        )
+        # Routine multi-second shell pipelines (e.g. jq over large logs) must NOT pollute LC burst EMA.
+        for _ in range(5):
+            mc.enter_light()
+            mc.exit_light(latency_s=3.5)
+        self.assertEqual(mc.snapshot()["qa_latency_ema_s"], 0.0)
+
+        # Even under heavy concurrent fast-lane bursts + active heavy jobs, unlabeled fast-lane exclusive
+        # reservation stays capped at <= 25% (4 cores), keeping >= 12 cores for the heavy pool!
+        for _ in range(8):
+            mc.enter_heavy()
+        for _ in range(12):
+            mc.enter_light()
+        self.assertGreaterEqual(len(mc.compute_desired_heavy_cpus()), 12)
+
+    def test_heavy_aware_fast_lane_reservation_scales_with_contention(self) -> None:
+        cpus16 = list(range(16))
+        mc = MacroBudgetController(domain=None, total_cpus=cpus16, hysteresis_s=0.05)
+        # Heavy pool saturated (10 active heavy) + 2 light calls -> reserve only 1 clean core (15 for heavy)
+        for _ in range(10):
+            mc.enter_heavy()
+        mc.enter_light()
+        mc.enter_light()
+        self.assertEqual(len(mc.compute_desired_heavy_cpus()), 15)
+        # Heavy finishes -> light calls can reserve proportionally without starving anyone
+        for _ in range(10):
+            mc.exit_heavy()
+        for _ in range(4):
+            mc.enter_light()
+        self.assertEqual(len(mc.compute_desired_heavy_cpus()), 13)
+
 
 if __name__ == "__main__":
     unittest.main()

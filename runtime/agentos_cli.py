@@ -332,7 +332,7 @@ class LiveAgentOSServer:
             )
             pred = self.rt.predictor.predict(req)
             lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.rt.acquire_lane(
-                req, pred.is_heavy, pred.scaling_class
+                req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s
             )
             t_admit = time.monotonic()
 

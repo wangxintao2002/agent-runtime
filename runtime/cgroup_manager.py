@@ -22,6 +22,8 @@ from typing import Any
 
 
 WHOLE_DISK_RE = re.compile(r"^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+)$")
+_CLK_TCK = float(os.sysconf("SC_CLK_TCK"))
+_PAGE_MIB = float(os.sysconf("SC_PAGE_SIZE")) / (1024.0 * 1024.0)
 
 
 def format_cpu_list(cpus: list[int]) -> str:
@@ -121,21 +123,49 @@ def migrate_pgid_to_cgroup(pgid: int, target_cgroup: Path) -> int:
     return moved
 
 
+def sample_pgid_metrics(root_pid: int) -> tuple[int, float, float]:
+    """Zero-fork `/proc` process-tree sampler: return `(pid_count, rss_mib, cum_cpu_s)`.
+
+    Walks `/proc/<pid>/task/*/children` from `root_pid` and sums live `rss` plus exact accumulated
+    CPU time (`utime + stime + cutime + cstime`), eliminating `ps` fork overhead and separating real
+    CPU burn from wall-clock CFS/IO wait under high concurrency.
+    """
+    visited: set[int] = set()
+    stack = [root_pid]
+    rss_pages = 0
+    cpu_ticks = 0
+    while stack:
+        pid = stack.pop()
+        if pid in visited:
+            continue
+        pdir = Path(f"/proc/{pid}")
+        try:
+            stat = (pdir / "stat").read_text(encoding="utf-8")
+            rp = stat.rfind(")")
+            fields = stat[rp + 2:].split()
+            cpu_ticks += int(fields[11]) + int(fields[12]) + int(fields[13]) + int(fields[14])
+            rss_pages += int(fields[21])
+            visited.add(pid)
+        except (OSError, ValueError, IndexError):
+            continue
+        try:
+            for t in (pdir / "task").iterdir():
+                try:
+                    for tok in (t / "children").read_text(encoding="utf-8").split():
+                        cpid = int(tok)
+                        if cpid not in visited:
+                            stack.append(cpid)
+                except (OSError, ValueError):
+                    pass
+        except OSError:
+            pass
+    return len(visited), rss_pages * _PAGE_MIB, cpu_ticks / _CLK_TCK
+
+
 def sample_pgid_usage(pgid: int) -> tuple[int, float]:
-    """Quickly read live `(pid_count, rss_mib)` across process group `pgid` via /proc."""
-    try:
-        res = subprocess.run(
-            ["ps", "-o", "rss=", "--no-headers", "-g", str(pgid)],
-            capture_output=True,
-            text=True,
-            timeout=0.5,
-        )
-    except Exception:
-        return 0, 0.0
-    if res.returncode != 0:
-        return 0, 0.0
-    vals = [int(x) for x in res.stdout.split() if x.isdigit()]
-    return len(vals), sum(vals) / 1024.0
+    """Zero-fork live `(pid_count, rss_mib)` across process tree rooted at `pgid`."""
+    n_pids, rss_mib, _cpu_s = sample_pgid_metrics(pgid)
+    return n_pids, rss_mib
 
 
 def snapshot_group(group: Path) -> dict[str, Any]:
@@ -160,6 +190,42 @@ def snapshot_group(group: Path) -> dict[str, Any]:
             "pgmajfault": ms.get("pgmajfault", 0),
         }
     return out
+
+
+def resolve_delegated_cgroup_root() -> Path:
+    """Return the delegated cgroup v2 parent directory for AgentOS domains.
+
+    Uses `AGENTOS_CGROUP_ROOT` when explicitly provided (e.g., a `systemd-run --scope -p Delegate=yes`
+    scope under `system.slice` on shared hosts where `user.slice` cannot enable `cpuset`), otherwise
+    defaults to the standard systemd user service hierarchy `user@<uid>.service`.
+    """
+    uid = os.getuid()
+    self_cg_line = Path("/proc/self/cgroup").read_text(encoding="utf-8").strip()
+    self_rel = self_cg_line.split("::", 1)[-1] if "::" in self_cg_line else self_cg_line.rsplit(":", 1)[-1]
+    self_path = Path("/sys/fs/cgroup") / self_rel.lstrip("/")
+
+    override = os.environ.get("AGENTOS_CGROUP_ROOT", "").strip()
+    if override:
+        delegated = Path(override).resolve()
+        try:
+            self_path.resolve().relative_to(delegated)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Current process cgroup ({self_path}) must be inside AGENTOS_CGROUP_ROOT ({delegated})."
+            ) from exc
+        if self_path.resolve() == delegated:
+            raise RuntimeError(
+                f"Current process must reside in a leaf child cgroup under AGENTOS_CGROUP_ROOT ({delegated}), "
+                "not directly in the root (cgroup v2 no-internal-processes rule)."
+            )
+        return delegated
+
+    if f"user@{uid}.service/" not in self_cg_line:
+        raise RuntimeError(
+            "AgentOS runtime must run under `systemd-run --user --scope --quiet --collect` "
+            "for delegated cgroup v2 cpuset/memory/pids enforcement (or set AGENTOS_CGROUP_ROOT)."
+        )
+    return Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service")
 
 
 @dataclass
@@ -192,18 +258,16 @@ class RuntimeCgroupDomain:
         pids_max: int = 32768,
         prefix: str = "agentos_rt",
     ) -> "RuntimeCgroupDomain":
-        uid = os.getuid()
-        self_cg = Path("/proc/self/cgroup").read_text(encoding="utf-8")
-        if f"user@{uid}.service/" not in self_cg:
-            raise RuntimeError(
-                "AgentOS runtime must run under `systemd-run --user --scope --quiet --collect` "
-                "for delegated cgroup v2 cpuset/memory/pids enforcement."
-            )
-        delegated = Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service")
+        delegated = resolve_delegated_cgroup_root()
         controllers = (delegated / "cgroup.controllers").read_text(encoding="utf-8").split()
         for needed in ("cpuset", "memory", "pids"):
             if needed not in controllers:
                 raise RuntimeError(f"Missing delegated cgroup controller: {needed}")
+        sub_path = delegated / "cgroup.subtree_control"
+        sub_controllers = sub_path.read_text(encoding="utf-8").split()
+        missing_sub = [c for c in ("cpuset", "memory", "pids") if c not in sub_controllers]
+        if missing_sub:
+            sub_path.write_text(" ".join(f"+{c}" for c in missing_sub) + "\n", encoding="utf-8")
 
         ordered = sorted(total_cpus)
         if len(ordered) < 2:

@@ -59,6 +59,9 @@ class PredictionDecision:
     signature: str
     source: str  # "prior", "session_causal", "online_calibrated"
     decision_us: float  # Hot-path latency in microseconds
+    estimated_exec_s: float = 2.0  # Online causal estimate of pure execution duration (for Aging-SJF)
+    dur_key: str = ""  # Phase-aware duration calibration key (e.g. "ninja@cold" vs "ninja@inc")
+    ws_scale: float = 1.0  # Cached structural workspace scale factor for cross-repo duration estimation
 
 
 @dataclass(frozen=True)

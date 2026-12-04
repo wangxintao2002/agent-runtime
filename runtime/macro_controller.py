@@ -34,6 +34,7 @@ class MacroBudgetController:
         self.n_cpus = len(self.total_cpus)
         self.max_reserve = max(1, int(round(self.n_cpus * max_reserve_frac)))
         self.soft_reserve = max(1, min(self.max_reserve, int(round(self.n_cpus * soft_reserve_frac))))
+        self.fast_reserve_cap = max(1, min(self.soft_reserve, int(round(self.n_cpus * 0.25))))
         self.qa_burst_ema_thresh_s = qa_burst_ema_thresh_s
         # Fairness floor: heavy pool always retains at least N - max_reserve cores (never starved!)
         self.min_heavy_cores = max(1, self.n_cpus - self.max_reserve)
@@ -87,21 +88,22 @@ class MacroBudgetController:
         self._wakeup.set()
 
     def exit_light(self, latency_s: float | None = None) -> None:
+        # Unlabeled fast-lane calls must NOT trigger the explicit-LC 50% emergency burst threshold
+        # (otherwise routine multi-second shell pipelines like jq/awk starve the heavy pool of half the host).
+        del latency_s
         with self._lock:
             self._light_active = max(0, self._light_active - 1)
-            if latency_s is not None and latency_s >= 0:
-                self._qa_latency_ema_s = (
-                    latency_s if self._qa_latency_ema_s == 0.0 else (0.8 * self._qa_latency_ema_s + 0.2 * latency_s)
-                )
         self._wakeup.set()
 
     def enter_heavy(self) -> None:
         with self._lock:
             self._heavy_active += 1
+        self._wakeup.set()
 
     def exit_heavy(self) -> None:
         with self._lock:
             self._heavy_active = max(0, self._heavy_active - 1)
+        self._wakeup.set()
 
     def enter_llm_wait(self, agent_id: str, task_group: str = "auto") -> None:
         """Gateway hook: ANY agent entered remote LLM wait -> zero local CPU demand -> proactive reclaim."""
@@ -137,6 +139,7 @@ class MacroBudgetController:
         with self._lock:
             qa = self._qa_active
             lt = self._light_active
+            hv = self._heavy_active
             qa_ema = self._qa_latency_ema_s
             last_busy = self._last_sensitive_busy_s
 
@@ -147,14 +150,23 @@ class MacroBudgetController:
             else:
                 reserve = 0
         elif self.n_cpus <= 6:
-            cap = self.max_reserve if qa_ema > self.qa_burst_ema_thresh_s else self.soft_reserve
+            cap = self.max_reserve if (qa > 0 and qa_ema > self.qa_burst_ema_thresh_s) else self.soft_reserve
             reserve = min(cap, max(1, qa + (1 if lt >= 2 else 0)))
         else:
-            # Demand-proportional clean-core reservation for BOTH explicit LC and unlabeled auto fast-lane bursts:
-            #   - Explicit LC: 1 clean core per active call
-            #   - Unlabeled fast-lane interactive calls: smooth proportional scaling (1-2->1c, 3-4->2c, 5-6->3c, ...)
-            lt_res = min(self.soft_reserve, (lt + 1) // 2) if lt >= 1 else 0
-            cap = self.max_reserve if qa_ema > self.qa_burst_ema_thresh_s else self.soft_reserve
+            # Demand-proportional clean-core reservation:
+            #   - Explicit LC (`qa`): 1 clean core per active call (may burst to 50% only on LC saturation)
+            #   - Unlabeled `fast` calls (`lt`): already run across ALL N cores; exclusive clean-core
+            #     reservation scales gently with `lt` and respects active `heavy` demand (<= 25% of N)
+            #     so high-frequency light commands never starve heavy builds of half the machine.
+            if lt >= 1:
+                if hv > 0:
+                    prop = int(round(self.n_cpus * lt / (lt + 2 * hv)))
+                    lt_res = max(1, min(self.fast_reserve_cap, (lt + 1) // 2, prop))
+                else:
+                    lt_res = min(self.soft_reserve, (lt + 1) // 2)
+            else:
+                lt_res = 0
+            cap = self.max_reserve if (qa > 0 and qa_ema > self.qa_burst_ema_thresh_s) else self.soft_reserve
             reserve = min(cap, qa + lt_res)
 
         # Enforce strict fairness floor so heavy pool always keeps >= min_heavy_cores
