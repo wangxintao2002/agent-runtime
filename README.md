@@ -1,6 +1,6 @@
 # AgentOS Next — 面向高并发多智能体的主机原生资源调度运行时
 
-面向宿主机高并发本地工具执行型 AI Agent（真实 **Claude Code CLI `v2.1.310`** + **Linux cgroup v2 `cpuset`/`memory`/`pids`**）的**预测与反馈协同两级运行时调度系统**。
+面向宿主机高并发本地工具执行型 AI Agent（真实 **Claude Code CLI** + **Linux cgroup v2 `cpuset`/`cpu`/`memory`/`pids`**）的**纯在线预测与反馈协同两级运行时调度系统**。
 
 核心解决高并发多 Agent 共部署下的三大系统痛点：
 1. **跨生态并行度盲视（Oversubscription & OOM）**：`ninja` / `cargo` / `go test` / `node --test` / `zstd -T0` / `OpenBLAS` 盲目按宿主机总核数拉满线程，导致内存暴涨、PID 激增与内核 OOM-kill；
@@ -9,25 +9,26 @@
 
 ---
 
-当前调度实验使用 C++、Go、Rust、Node.js 和 DevOps 的真实录制轨迹，在 96 并发持续补位下对比 Linux 默认调度与 AgentOS。[实验口径和复现入口](motivation/sustained96/PROTOCOL.md)
+当前调度实验使用 C++、Go、Rust、Node.js 和 DevOps 的真实录制轨迹，在 96 并发持续补位下对比 Linux 默认调度与 AgentOS。[实验口径和复现入口](motivation/sustained96/PROTOCOL.md) · **[最新 Route A 纯在线学习四套基准结果（2026-12-06）](motivation/sustained96/RESULTS_ROUTE_A_20261206.md)**
 
 ## 仓库结构
 
 ```text
 agentos-next/
-├── runtime/                        # 核心两级运行时、生产 CLI、压测基准与 22 项单测/集成测试
-│   ├── models.py                   # 通用云原生 QoS 抽象（默认 auto 零标签 / 可选 lc）+ POSIX times 解析
-│   ├── predictor.py                # 亚毫秒双目标执行前预测 + 复合管线主段签名 + 真 CPU 时间在线自校准
-│   ├── macro_controller.py         # 宏观工作守恒动态核预算 + 公平保底 + LLM_INFLIGHT 零迟滞核回收
-│   ├── scheduler.py                # AdaptiveParallelGate（充裕内存有界处理器共享 + 紧内存水位背压）
+├── runtime/                        # 核心两级运行时、生产 CLI、压测基准与 46 项单测/集成测试
+│   ├── models.py                   # 通用云原生 QoS 抽象（默认 auto 零标签 / 可选 lc）+ 零 fork 纯命令计时解析
+│   ├── predictor.py                # 亚毫秒纯在线对数岭回归资源曲线预测器（零离线训练 + PSI 竞争删失）
+│   ├── macro_controller.py         # 20Hz 动态需求比例 cpu.weight（0 cpuset 重建）+ LLM_INFLIGHT 零迟滞核回收
+│   ├── scheduler.py                # 统一有界 Aging-SRPT AdaptiveParallelGate + 内核内存水位背压
 │   ├── parallelism.py              # 跨生态无侵入环境变量 & CLI 并行度对齐
-│   ├── cgroup_manager.py           # 委托 Linux cgroup v2 车道（interactive/fast/heavy）+ 50ms 五维遥测
-│   ├── reactive_fallback.py        # 250ms 进程组兜底降级与用量采样
+│   ├── cgroup_manager.py           # 委托 Linux cgroup v2 车道（+cpu 动态权重）+ 50ms 五维遥测
+│   ├── reactive_fallback.py        # 干扰感知后台进程组兜底降级与用量采样
 │   ├── claude_gateway.py           # 多会话真实 Claude Code HTTP 钩子 + 离线 SSE 回放网关
 │   ├── agentos_cli.py              # 生产级统一 CLI（probe-cpus / gen-config / serve 上游代理与钩子）
-│   ├── bench_*.py                  # 阶梯扩展、固定内存密度、36 路动态突变+消融、28/80/96/160 路多语言压测
+│   ├── eval_predictor_online.py    # 严格因果流式在线预测精度评估器
+│   ├── bench_*.py                  # 96 并发纯工程交叉基准、内存密度、阶段突变消融与多语言压测
 │   ├── out/                        # 规范化实测汇总 JSON 与报告
-│   └── tests/                      # 22 项离线单测 + 真 cgroup v2 + 代理端到端测试
+│   └── tests/                      # 46 项离线单测 + 真 cgroup v2 + 代理端到端测试
 ├── motivation/                     # 动机实证实验（Exp 1–6）与真实大模型轨迹录制器
 │   ├── trace/                      # Claude Code + DeepSeek 录制/回放框架（含 80 题多语言+DevOps 录制器）
 │   └── exp1..exp6/                 # 6 组完整系统动机实验代码、分析与测试
@@ -42,7 +43,7 @@ agentos-next/
 ## 快速开始
 
 ```bash
-# 1. 运行全部 22 项核心单测与真实 cgroup v2 / 上游代理集成测试（~3 秒）
+# 1. 运行全部 46 项核心单测与真实 cgroup v2 / 上游代理集成测试（~6 秒）
 systemd-run --user --scope --quiet --collect -- python3 -m unittest discover -s runtime/tests -v
 
 # 2. 探测单 NUMA 最空闲 16 个物理核
