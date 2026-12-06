@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runtime.cgroup_manager import RuntimeCgroupDomain
 from runtime.macro_controller import MacroBudgetController
 
 
@@ -102,6 +105,72 @@ class TestMacroBudgetController(unittest.TestCase):
         for _ in range(4):
             mc.enter_light()
         self.assertEqual(len(mc.compute_desired_heavy_cpus()), 13)
+
+    def test_live_core_demand_drives_weights_without_cpuset_writes(self) -> None:
+        cases = [
+            (2, 20, (250, 1350)), (5, 20, (550, 1050)), (10, 20, (800, 800)),
+            (12, 4, (1200, 400)), (0, 20, (100, 1000)), (10, 0, (1000, 100)),
+        ]
+        for light, heavy, expected in cases:
+            with self.subTest(light=light, heavy=heavy):
+                domain = Mock()
+                domain.set_heavy_cpus.return_value = {}
+                mc = MacroBudgetController(domain, list(range(16)), use_cpu_weight=True)
+                self.assertEqual(mc.compute_desired_lane_weights(), (100, 100))
+                if heavy:
+                    mc.enter_heavy(heavy)
+                for _ in range(light):
+                    mc.enter_light()
+                mc._apply_if_changed()
+                mc._apply_if_changed()
+                domain.set_lane_weights.assert_called_once_with(*expected)
+                domain.set_heavy_cpus.assert_not_called()
+                snap = mc.snapshot()
+                self.assertEqual(snap["heavy_core_demand"], heavy)
+                self.assertEqual(snap["reconfig_count"], 0)
+                self.assertEqual(snap["weight_update_count"], 1)
+                mc.enter_qa()
+                mc._apply_if_changed()
+                self.assertLess(mc.current_heavy_budget(), 16)
+                mc.exit_qa()
+                if heavy:
+                    mc.exit_heavy(heavy)
+                for _ in range(light):
+                    mc.exit_light()
+                mc._apply_if_changed()
+                self.assertEqual(mc.current_heavy_budget(), 16)
+                self.assertEqual(mc.snapshot()["reconfig_count"], 2)
+                self.assertEqual(mc.compute_desired_lane_weights(), (100, 100))
+
+    def test_optional_cpu_delegation_and_kernel_weight_range(self) -> None:
+        for cpu_available, denied in ((True, False), (True, True), (False, False)):
+            with self.subTest(cpu=cpu_available, denied=denied), tempfile.TemporaryDirectory() as td:
+                delegated = Path(td)
+                required = "cpuset memory pids"
+                (delegated / "cgroup.controllers").write_text(required + (" cpu" if cpu_available else ""))
+                (delegated / "cgroup.subtree_control").write_text(required)
+                write = Path.write_text
+
+                def kernel_write(path, data, **kwargs):
+                    if data == "+cpu\n" and denied:
+                        raise PermissionError
+                    return write(path, data, **kwargs)
+
+                with patch("runtime.cgroup_manager.resolve_delegated_cgroup_root", return_value=delegated), \
+                     patch.object(RuntimeCgroupDomain, "set_heavy_cpus"), patch.object(Path, "write_text", kernel_write):
+                    dom = RuntimeCgroupDomain.create([0, 1], numa_node=0)
+                self.assertEqual(dom.has_cpu_weight, cpu_available and not denied)
+                if dom.has_cpu_weight:
+                    for parent in (delegated, dom.root, dom.heavy_parent):
+                        self.assertIn("+cpu", (parent / "cgroup.subtree_control").read_text())
+                    self.assertEqual((dom.lc_lane / "cpu.weight").read_text().strip(), "1000")
+                    self.assertEqual((dom.fast_lane / "cpu.weight").read_text().strip(), "100")
+                    dom.set_lane_weights(0, 12345)
+                    self.assertEqual((dom.fast_lane / "cpu.weight").read_text().strip(), "1")
+                    self.assertEqual((dom.heavy_parent / "cpu.weight").read_text().strip(), "10000")
+                else:
+                    dom.set_lane_weights(10, 100)
+                    self.assertFalse((dom.fast_lane / "cpu.weight").exists())
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import math
 import re
+import shlex
 from typing import Any
 
 
@@ -30,6 +32,40 @@ def parse_posix_times_file(path: Path) -> float | None:
     if not matches:
         return None
     return sum(int(m) * 60.0 + float(s) for m, s in matches)
+
+
+def command_metrics_script(command: str, path: Path) -> str:
+    """Run a Bash command and record its wall and user+system CPU seconds."""
+    dest = shlex.quote(str(path.absolute()))
+    start = shlex.quote(str(path.absolute()) + ".start")
+    trap = '{ echo "$_aos_t0 $EPOCHREALTIME"; times; } > ' + dest + ' 2>/dev/null || true'
+    # Isolate user EXIT traps, exec, and shell option changes from the observer.
+    return (f"times > {start}\n_aos_t0=$EPOCHREALTIME\ntrap {shlex.quote(trap)} EXIT\n"
+            f"(\n:\n{command}\n)")
+
+
+def parse_cmd_metrics_file(path: Path) -> tuple[float | None, float | None]:
+    """Return (command wall seconds, baseline-subtracted CPU seconds), preserving gaps."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None, None
+    wall = cpu = None
+    try:
+        begin, end = map(float, lines[0].split())
+        if math.isfinite(end - begin) and end >= begin:
+            wall = end - begin
+    except (ValueError, IndexError):
+        pass
+    times = _TIMES_TOKEN_RE.findall(" ".join(lines[1:]))
+    try:
+        start = _TIMES_TOKEN_RE.findall(Path(str(path) + ".start").read_text(encoding="utf-8"))
+    except OSError:
+        start = []
+    if len(times) == len(start) == 4:
+        cpu = max(0.0, sum((int(m) - int(m0)) * 60 + float(s) - float(s0)
+                           for (m, s), (m0, s0) in zip(times, start)))
+    return wall, cpu
 
 
 @dataclass(frozen=True)
@@ -63,6 +99,24 @@ class PredictionDecision:
     dur_key: str = ""  # Phase-aware duration calibration key (e.g. "ninja@cold" vs "ninja@inc")
     ws_scale: float = 1.0  # Cached structural workspace scale factor for cross-repo duration estimation
 
+    pred_cpu_s: float = 0.0
+    pred_serial_s: float = 0.0
+    pred_parallel_cpu_s: float = 0.0
+    pred_eff_cores: float = 1.0
+    pred_mem_mib: float = 0.0
+    pred_pids: float = 1.0
+    uncertainty: float = 1.0
+    tier: str = "light"
+    pred_wall_s: float = 0.0
+    # Preserve pre-execution features even if the command changes its input files.
+    _features: tuple[tuple[str, float], ...] = field(default=(), repr=False, compare=False)
+    _priors: tuple[float, ...] = field(default=(), repr=False, compare=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        public = {k: v for k, v in vars(self).items() if not k.startswith("_")}
+        public.update(heavy_prob=round(self.heavy_prob, 4), decision_us=round(self.decision_us, 2))
+        return public
+
 
 @dataclass(frozen=True)
 class ToolExecutionResult:
@@ -77,7 +131,7 @@ class ToolExecutionResult:
     wait_s: float
     exec_s: float
     total_s: float
-    cpu_s: float
+    cpu_s: float | None
     peak_mem_mib: float
     peak_pids: int
     demoted: bool
@@ -85,6 +139,8 @@ class ToolExecutionResult:
     timed_out: bool
     ok: bool
     error: str | None = None
+    cmd_wall_s: float | None = None
+    usage_sampled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,19 +149,13 @@ class ToolExecutionResult:
             "task_group": self.task_group,
             "lane": self.lane,
             "aligned_parallelism": self.aligned_parallelism,
-            "prediction": {
-                "is_heavy": self.prediction.is_heavy,
-                "heavy_prob": round(self.prediction.heavy_prob, 4),
-                "scaling_class": self.prediction.scaling_class,
-                "cmd_class": self.prediction.cmd_class,
-                "signature": self.prediction.signature,
-                "source": self.prediction.source,
-                "decision_us": round(self.prediction.decision_us, 2),
-            },
+            "prediction": self.prediction.to_dict(),
             "wait_s": round(self.wait_s, 5),
             "exec_s": round(self.exec_s, 5),
             "total_s": round(self.total_s, 5),
-            "cpu_s": round(self.cpu_s, 5),
+            "cpu_s": round(self.cpu_s, 5) if self.cpu_s is not None else None,
+            "cmd_wall_s": self.cmd_wall_s,
+            "usage_sampled": self.usage_sampled,
             "peak_mem_mib": round(self.peak_mem_mib, 2),
             "peak_pids": self.peak_pids,
             "demoted": self.demoted,

@@ -1,23 +1,16 @@
-"""Sub-millisecond Dual-Target Online Pre-Execution Predictor with Post-Execution Self-Calibration.
-
-Directly motivated by Experiments 3c, 5a, 5b, and 6:
-  - Target 1 (`is_heavy`): light fast-lane vs controlled heavy pool (prevents 50x HOL blocking).
-  - Target 2 (`scaling_class`): `low_parallel` (cap p=1 to stop 4-5x CPU spin waste) vs
-    `true_parallel` (align p=slot_cores to cut latency 12-37%, peak RAM 67-87%, peak PIDs 85-95%).
-
-Three-layer lightweight decision hierarchy (zero heavy ML/TF-IDF, <0.2ms hot path):
-  1. Cold-start command-structure prior (covers Python, Node.js, Go, C++, Rust, compression/build/search CLIs).
-  2. Session causal history (adjusts borderline scripts using prior completed calls in the same agent session).
-  3. Online signature self-calibration (EMA over actual cgroup cpu_s, wall_s, effective_cores, peak_pids,
-     and 250ms reactive demotions -> learns unknown black-box scripts like `./run_job.sh` on the fly!).
-"""
+"""Pure online, phase-aware regression of physical command resources."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import fnmatch
+from functools import lru_cache
+from itertools import islice
+import math
 import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import threading
 import time
 from typing import Any
@@ -60,13 +53,20 @@ def _split_shell_segments(raw: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _classify_segment(seg: str) -> tuple[int, str, str]:
-    """Return `(priority, cmd_class, normalized_signature)` for one shell segment."""
-    try:
-        tokens = shlex.split(seg)
-    except ValueError:
-        tokens = seg.split()
+@lru_cache(maxsize=1024)
+def _shell_tokens(segment: str) -> tuple[str, ...]:
+    # Only syntax is cached. Every prediction measures the current files.
+    if any(c in segment for c in "'\"\\"):
+        try:
+            return tuple(shlex.split(segment))
+        except ValueError:
+            pass
+    return tuple(segment.split())
 
+
+def _classify_segment(seg: str) -> tuple[int, str, str]:
+    """Return (priority, command class, normalized signature) for one shell segment."""
+    tokens = _shell_tokens(seg[:4096])
     idx = 0
     while idx < len(tokens) and "=" in tokens[idx] and not tokens[idx].startswith("-"):
         idx += 1
@@ -90,6 +90,8 @@ def _classify_segment(seg: str) -> tuple[int, str, str]:
     else:
         prio, cmd_class = 1, f"other:{exe}"
 
+    if not sub:
+        sub = next((t for t in core[1:] if t in ("--test", "--build", "--check")), "")
     if sub:
         norm_sub = re.sub(r"\d+", "N", sub)[:48]
         sig = f"{exe}:{norm_sub}"
@@ -105,27 +107,35 @@ def extract_command_signature(tool_name: str, command: str) -> tuple[str, str]:
     highest-priority segment so trailing filters/checks (`| tail`, `&& ls`, `&& git diff`)
     never pollute online calibration statistics of either heavy builds or light shell tools.
     """
+    cls, sig, _ = _command_structure(tool_name, command)
+    return cls, sig
+
+
+def _command_structure(tool_name: str, command: str) -> tuple[str, str, str]:
     if tool_name in LIGHT_TOOLS:
-        return "builtin_light", f"tool:{tool_name}"
+        return "builtin_light", f"tool:{tool_name}", ""
     if tool_name == "Grep":
-        return "search_light", "tool:Grep"
+        return "search_light", "tool:Grep", ""
 
     raw = command.strip()
     if not raw:
-        return "empty_light", "bash:empty"
+        return "empty_light", "bash:empty", ""
 
     segments = _split_shell_segments(raw)
     if not segments:
-        return "empty_light", "bash:empty"
+        return "empty_light", "bash:empty", ""
 
     best_prio = -1
     best_cls = "empty_light"
     best_sig = "bash:empty"
+    dominant = ""
     for seg in segments:
         prio, cls, sig = _classify_segment(seg)
         if prio > best_prio:
-            best_prio, best_cls, best_sig = prio, cls, sig
-    return best_cls, best_sig
+            best_prio, best_cls, best_sig, dominant = prio, cls, sig, seg
+            if prio == 4:
+                break
+    return best_cls, best_sig, dominant
 
 
 _SKIP_WS_DIRS = frozenset({"build", "target", "node_modules", ".git", "__pycache__", ".venv", "venv", "dist"})
@@ -145,7 +155,7 @@ def _scan_workspace_scale(cwd: Path) -> float:
         count = 0
         subdirs: list[str] = []
         with os.scandir(s_cwd) as it:
-            for ent in it:
+            for ent in islice(it, 128):
                 name = ent.name
                 if name.startswith(".") or name in _SKIP_WS_DIRS:
                     continue
@@ -163,7 +173,7 @@ def _scan_workspace_scale(cwd: Path) -> float:
                 break
             try:
                 with os.scandir(sub) as sit:
-                    for ent in sit:
+                    for ent in islice(sit, 128):
                         if ent.name.startswith(".") or ent.name in _SKIP_WS_DIRS:
                             continue
                         count += 1
@@ -178,24 +188,121 @@ def _scan_workspace_scale(cwd: Path) -> float:
         return 1.0
 
 
-def _detect_build_phase(command: str, cwd: Path, prev_heavy_calls: int) -> str:
-    """Purely structural build-phase classifier (`cold` vs `inc` vs `race`), zero workload hardcoding."""
+def _detect_build_phase(command: str, cwd: Path, prev_heavy_calls: int,
+                        prev_same_sig_calls: int = 0, *, inspect_files: bool = True) -> str:
     if "-race" in command or "-fsanitize" in command:
         return "race"
-    try:
-        s_cwd = str(cwd)
-        if s_cwd and s_cwd not in ("/", "/tmp", "."):
-            if (
-                os.path.isdir(os.path.join(s_cwd, "target"))
-                or os.path.isfile(os.path.join(s_cwd, "build", "build.ninja"))
-                or os.path.isfile(os.path.join(s_cwd, "build", "Makefile"))
-            ):
-                return "inc"
-    except OSError:
-        pass
-    if prev_heavy_calls >= 1:
+    if prev_heavy_calls or prev_same_sig_calls:
+        return "inc"
+    if inspect_files and (os.path.isdir(os.path.join(cwd, "target")) or any(
+        os.path.isfile(os.path.join(cwd, "build", marker))
+        for marker in ("build.ninja", "Makefile", "CMakeCache.txt")
+    )):
         return "inc"
     return "cold"
+
+
+def _input_files(pattern: str, deadline_ns: int):
+    """Expand shell path components with a bounded directory inspection budget."""
+    if not any(c in pattern for c in "*?["):
+        yield pattern
+        return
+    directory, basename = os.path.split(pattern)
+    if not any(c in directory for c in "*?["):
+        try:
+            with os.scandir(directory or ".") as entries:
+                for index, ent in enumerate(islice(entries, 128)):
+                    if index and index % 8 == 0 and time.perf_counter_ns() >= deadline_ns:
+                        return
+                    if (not ent.name.startswith(".") or basename.startswith(".")) and fnmatch.fnmatchcase(ent.name, basename):
+                        yield ent.path
+        except OSError:
+            pass
+        return
+    parts = pattern.split(os.sep)
+    paths = [os.sep] if os.path.isabs(pattern) else [""]
+    remaining = 128
+    for part in filter(None, parts):
+        if not any(c in part for c in "*?["):
+            paths = [os.path.join(base, part) for base in paths]
+            continue
+        if not remaining:
+            return
+        matches = []
+        for base in paths:
+            try:
+                with os.scandir(base or ".") as entries:
+                    for ent in entries:
+                        if remaining % 8 == 0 and time.perf_counter_ns() >= deadline_ns:
+                            return
+                        remaining -= 1
+                        if (not ent.name.startswith(".") or part.startswith(".")) and fnmatch.fnmatchcase(ent.name, part):
+                            matches.append(ent.path)
+                        if remaining == 0 or len(matches) == 16:
+                            break
+            except OSError:
+                pass
+            if remaining == 0 or len(matches) == 16:
+                break
+        paths = matches
+    yield from paths
+
+
+def _estimate_input_bytes_log(command: str, cwd: Path) -> float:
+    """Sum regular files inspected within the time, argument and stat budgets."""
+    deadline = time.perf_counter_ns() + 20_000
+    tokens = _shell_tokens(command[:4096])
+    if not tokens or tokens[0] in ("Read", "Grep", "echo", "pwd", "cd", "true", "false"):
+        return 0.0
+    total = candidates = inspected = 0
+    for token in tokens[1:]:
+        if token.startswith(("-", ">", "<", "$")) or token in ("|", "&&", ";", "./..."):
+            continue
+        candidates += 1
+        for name in _input_files(os.path.join(cwd, token), deadline):
+            inspected += 1
+            try:
+                info = os.stat(name)
+                if stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+            except (OSError, ValueError):
+                pass
+            if inspected == 16 or (inspected > 1 and time.perf_counter_ns() >= deadline):
+                return math.log1p(total / 4096.0) / 8.0
+        if candidates == 3:
+            break
+    return math.log1p(total / 4096.0) / 8.0
+
+
+class _OnlineLogRidge:
+    """Diagonal Bayesian regression of a log residual around a structural prior."""
+
+    def __init__(self, lam: float = 1.0, obs_var: float = 0.5, g_max: float = 6.0,
+                 lo: float = 0.01, hi: float = 120.0):
+        self.lam, self.obs_var, self.g_max = lam, obs_var, g_max
+        self.lo, self.hi = lo, hi
+        self.log_lo, self.log_hi = math.log(lo), math.log(hi)
+        self.w: dict[str, float] = {}
+        self.g: dict[str, float] = {}
+
+    def _log_prediction(self, prior_val: float, feats: dict[str, float]) -> float:
+        y = math.log(max(self.lo, min(self.hi, prior_val)))
+        y += sum(self.w.get(k, 0.0) * v for k, v in feats.items())
+        return max(self.log_lo, min(self.log_hi, y))
+
+    def predict(self, prior_val: float, feats: dict[str, float]) -> tuple[float, float]:
+        variance = sum(v * v / (self.lam + self.g.get(k, 0.0)) for k, v in feats.items())
+        return math.exp(self._log_prediction(prior_val, feats)), variance
+
+    def update(self, prior_val: float, feats: dict[str, float], obs_val: float, weight: float = 1.0) -> None:
+        obs = math.log(max(self.lo, min(self.hi, obs_val)))
+        err = max(-5.0, min(3.5, obs - self._log_prediction(prior_val, feats)))
+        r = self.obs_var / max(0.05, weight)
+        denom = r + sum(v * v / (self.lam + self.g.get(k, 0.0)) for k, v in feats.items())
+        for k, v in feats.items():
+            old_g = self.g.get(k, 0.0)
+            self.w[k] = self.w.get(k, 0.0) + v * err / ((self.lam + old_g) * denom)
+            self.g[k] = min(self.g_max, old_g + v * v / r)
 
 
 @dataclass
@@ -205,49 +312,23 @@ class SignatureStats:
     count: int = 0
     heavy_obs: int = 0
     demotion_obs: int = 0
-    ema_wall_s: float = 0.0
-    ema_cpu_s: float = 0.0
-    ema_eff_cores: float = 0.0  # cpu_s / wall_s
-    ema_peak_pids: float = 0.0
-    ema_peak_mem_mib: float = 0.0
-    last_updated_s: float = 0.0
+    ema_cpu_s: float | None = None
+    ema_eff_cores: float | None = None
+    ema_peak_pids: float | None = None
 
-    def update(
-        self,
-        wall_s: float,
-        cpu_s: float,
-        peak_pids: int,
-        peak_mem_mib: float,
-        demoted: bool,
-        heavy_cpu_thresh_s: float = 1.5,
-        heavy_wall_thresh_s: float = 0.45,
-        alpha: float = 0.35,
-    ) -> None:
-        eff_cores = cpu_s / max(wall_s, 0.02)
-        verified_demote = demoted and (cpu_s >= 0.20 or peak_pids >= 8 or peak_mem_mib >= 512.0)
-        is_heavy_obs = (
-            (cpu_s >= heavy_cpu_thresh_s)
-            or (wall_s >= heavy_wall_thresh_s and cpu_s >= 0.35)
-            or verified_demote
-        )
-        if self.count == 0:
-            self.ema_wall_s = wall_s
-            self.ema_cpu_s = cpu_s
-            self.ema_eff_cores = eff_cores
-            self.ema_peak_pids = float(peak_pids)
-            self.ema_peak_mem_mib = peak_mem_mib
-        else:
-            self.ema_wall_s = (1 - alpha) * self.ema_wall_s + alpha * wall_s
-            self.ema_cpu_s = (1 - alpha) * self.ema_cpu_s + alpha * cpu_s
-            self.ema_eff_cores = (1 - alpha) * self.ema_eff_cores + alpha * eff_cores
-            self.ema_peak_pids = (1 - alpha) * self.ema_peak_pids + alpha * float(peak_pids)
-            self.ema_peak_mem_mib = (1 - alpha) * self.ema_peak_mem_mib + alpha * peak_mem_mib
+    def update(self, cpu_s: float | None, eff: float | None, pids: int | None,
+               verified_demote: bool, was_heavy: bool) -> None:
+        def ema(previous: float | None, value: float | None) -> float | None:
+            if value is None:
+                return previous
+            return value if previous is None else 0.65 * previous + 0.35 * value
+
+        self.ema_cpu_s = ema(self.ema_cpu_s, cpu_s)
+        self.ema_eff_cores = ema(self.ema_eff_cores, eff)
+        self.ema_peak_pids = ema(self.ema_peak_pids, pids)
         self.count += 1
-        if is_heavy_obs:
-            self.heavy_obs += 1
-        if verified_demote:
-            self.demotion_obs += 1
-        self.last_updated_s = time.monotonic()
+        self.heavy_obs += was_heavy
+        self.demotion_obs += verified_demote
 
     @property
     def heavy_rate(self) -> float:
@@ -261,23 +342,16 @@ class SessionHistory:
     total_calls: int = 0
     heavy_calls: int = 0
     recent_cpu_ema: float = 0.0
-    recent_heavy_wall_ema: float = 0.0
-    recent_inc_wall_ema: float = 0.0
-    last_was_heavy: bool = False
+    cpu_observations: int = 0
+    signature_counts: dict[str, int] = field(default_factory=dict)
 
-    def record(self, cpu_s: float, wall_s: float, was_heavy: bool, is_inc: bool = False) -> None:
+    def record(self, signature: str, cpu_s: float | None, was_heavy: bool) -> None:
         self.total_calls += 1
-        if was_heavy:
-            self.heavy_calls += 1
-            self.recent_heavy_wall_ema = (
-                wall_s if self.recent_heavy_wall_ema == 0.0 else (0.6 * self.recent_heavy_wall_ema + 0.4 * wall_s)
-            )
-            if is_inc:
-                self.recent_inc_wall_ema = (
-                    wall_s if self.recent_inc_wall_ema == 0.0 else (0.6 * self.recent_inc_wall_ema + 0.4 * wall_s)
-                )
-        self.recent_cpu_ema = 0.6 * self.recent_cpu_ema + 0.4 * cpu_s
-        self.last_was_heavy = was_heavy
+        self.heavy_calls += was_heavy
+        self.signature_counts[signature] = self.signature_counts.get(signature, 0) + 1
+        if cpu_s is not None:
+            self.cpu_observations += 1
+            self.recent_cpu_ema = 0.6 * self.recent_cpu_ema + 0.4 * cpu_s
 
 
 class PreExecPredictor:
@@ -289,6 +363,7 @@ class PreExecPredictor:
         calibration_min_obs: int = 1,
         true_parallel_eff_cores_thresh: float = 1.65,
         true_parallel_pids_thresh: float = 4.0,
+        *, inspect_files: bool = True,
     ) -> None:
         self.heavy_threshold = heavy_threshold
         self.calibration_min_obs = calibration_min_obs
@@ -296,7 +371,14 @@ class PreExecPredictor:
         self.true_parallel_pids_thresh = true_parallel_pids_thresh
         self._lock = threading.Lock()
         self._sig_stats: dict[str, SignatureStats] = {}
-        self._dur_stats: dict[str, tuple[int, float]] = {}  # dur_key -> (count, ema_norm_wall_s)
+        self.inspect_files = inspect_files
+        self._phase_obs: dict[str, SignatureStats] = {}
+        self.m_cpu = _OnlineLogRidge(lo=0.005)
+        self.m_wall = _OnlineLogRidge(lo=0.005)
+        self.m_eff = _OnlineLogRidge(lo=0.2, hi=16.0)
+        self.m_mem = _OnlineLogRidge(lo=8.0, hi=32768.0)
+        self.m_pids = _OnlineLogRidge(lo=1.0, hi=256.0)
+        self._models = (self.m_cpu, self.m_wall, self.m_eff, self.m_mem, self.m_pids)
         self._ws_scale_cache: dict[str, float] = {}
         self._sessions: dict[str, SessionHistory] = {}
         self.predict_count = 0
@@ -316,183 +398,130 @@ class PreExecPredictor:
             self._ws_scale_cache[key] = val
         return val
 
-    def _cold_start_prior(self, req: ToolRequest, cmd_class: str) -> tuple[float, str]:
-        """Return `(prior_heavy_prob, prior_scaling_class)` strictly from pre-exec structure."""
-        if is_lc_group(req.task_group):
-            return 0.02, "light"
-        if cmd_class in ("builtin_light", "search_light", "shell_light", "empty_light", "python_trivial"):
-            return 0.03, "light"
-        if cmd_class == "parallel_build_test":
-            return 0.92, "true_parallel"
-        if cmd_class == "python_test_exec":
-            # Empirically from Exp 5a + Exp 3c: pytest/python verification is heavily skewed toward
-            # heavy low-parallel calls; session/signature calibration lowers FPR on trivial scripts.
-            return 0.80, "low_parallel"
-        if cmd_class == "custom_script":
-            # Unknown custom script starts optimistically light (fast-lane) and is safeguarded by
-            # 250ms reactive demotion + immediate online self-calibration!
-            return 0.25, "light"
-        return 0.15, "light"
-
     def predict(self, req: ToolRequest) -> PredictionDecision:
         t0 = time.perf_counter()
-        cmd_class, sig = extract_command_signature(req.tool_name, req.command)
-        prior_p, prior_scale = self._cold_start_prior(req, cmd_class)
+        cls, sig, segment = _command_structure(req.tool_name, req.command)
+        exe = sig.partition(":")[0]
+        parallel_prior = cls == "parallel_build_test"
+        # A thread-count flag on a stream transform describes input work, not a build cache.
+        stream_parallel = re.search(r"(?:^|\s)-T\d+(?:\s|$)", req.command) if parallel_prior else False
+        needs_fs_phase = ((parallel_prior and not stream_parallel)
+                          or (cls == "python_test_exec" and not exe.startswith("python")))
+        source = "prior"
+        with self._lock:
+            sess = self._sessions.get(req.agent_id)
+            prev_heavy = sess.heavy_calls if sess else 0
+            prev_same = sess.signature_counts.get(sig, 0) if sess else 0
+            light_session = bool(sess and sess.cpu_observations >= 3 and not prev_heavy and sess.recent_cpu_ema < 0.25)
+            heavy_session = bool(sess and sess.total_calls >= 2 and prev_heavy >= sess.total_calls / 2
+                                 and sess.recent_cpu_ema >= 1.0)
+
+        phase = (_detect_build_phase(req.command, req.cwd, prev_heavy, prev_same, inspect_files=self.inspect_files)
+                 if needs_fs_phase else "cold")
+        ws = self._get_ws_scale(req.cwd) if self.inspect_files and needs_fs_phase and phase != "inc" else 1.0
+        key = f"{sig}@{phase}"
+        feats = {f"p:{key}": 1.0, f"s:{sig}": 0.10 if parallel_prior and phase == "inc" else 0.35,
+                 f"e:{exe}": 0.25}
+        for flag in ("--test", "--workspace", "--release", "-race"):
+            if flag in req.command:
+                feats[f"f:{flag}"] = 0.25
+        for token, flag in (("./...", "all_pkgs"), ("*", "glob")):
+            if token in req.command:
+                feats[f"f:{flag}"] = 0.25
+        if not parallel_prior and "|" in req.command:
+            feats["f:pipe"] = 0.25
+        if ws != 1.0:
+            feats[f"ws:{sig}"] = math.log(ws)
+        if self.inspect_files and (cls not in ("builtin_light", "search_light", "empty_light", "python_trivial", "shell_light")
+                                   or exe in ("rg", "grep", "awk", "sed", "sort", "wc", "cat")):
+            size = _estimate_input_bytes_log(segment, req.cwd)
+            if size:
+                feats[f"in:{exe}"] = size
+
+        if parallel_prior:
+            if stream_parallel:
+                wall_prior = 1.0
+                priors = (1.8, wall_prior, 2.0, 64.0, 2.0)
+            else:
+                wall_prior = {"cold": 4.0, "race": 8.0, "inc": 0.75}[phase] * ws
+                priors = (2 * wall_prior, wall_prior, 2.0, 128.0, 4.0)
+        elif cls == "python_test_exec" and not light_session:
+            priors = (1.5 * ws, 1.5 * ws, 1.0, 64.0, 2.0)
+        elif cls == "custom_script" and heavy_session:
+            priors = (1.2, 1.2, 1.0, 32.0, 2.0)
+            source = "session_causal"
+        else:
+            priors = (0.12, 0.15, 0.8, 24.0, 1.0)
+            if cls == "python_test_exec" and light_session:
+                source = "session_causal"
 
         with self._lock:
-            sstat = self._sig_stats.get(sig)
-            sess = self._sessions.get(req.agent_id)
-            # Snapshot mutable fields quickly under lock
-            stat_snap = (
-                sstat.count,
-                sstat.heavy_rate,
-                sstat.demotion_obs,
-                sstat.ema_eff_cores,
-                sstat.ema_peak_pids,
-                sstat.ema_cpu_s,
-                sstat.ema_wall_s,
-            ) if sstat is not None else None
-            sess_snap = (
-                sess.total_calls,
-                sess.heavy_calls,
-                sess.recent_cpu_ema,
-                sess.recent_heavy_wall_ema,
-                sess.recent_inc_wall_ema,
-            ) if sess is not None else None
-
-        prob = prior_p
-        scaling_class = prior_scale
-        source = "prior"
-
-        # Layer 2: Session causal refinement (for ambiguous commands before signature converges)
-        if sess_snap is not None and sess_snap[0] >= 2 and cmd_class in ("python_test_exec", "custom_script"):
-            tot, hcnt, rec_cpu, _rec_hwall, _rec_iwall = sess_snap
-            sess_heavy_ratio = hcnt / tot
-            # Shrink false positives when an agent session has been purely lightweight scripts
-            if cmd_class == "python_test_exec" and hcnt == 0 and tot >= 3 and rec_cpu < 0.25:
-                prob = 0.35
-                source = "session_causal"
-            elif cmd_class == "custom_script" and sess_heavy_ratio >= 0.5 and rec_cpu >= 1.0:
-                prob = max(prob, 0.55)
-                source = "session_causal"
-
-        # Layer 3: Online signature self-calibration (strongest signal once observed)
-        if stat_snap is not None and stat_snap[0] >= self.calibration_min_obs:
-            cnt, hrate, demotes, ema_eff, ema_pids, ema_cpu, _ema_wall = stat_snap
-            # Immediate promotion if this unknown signature previously triggered a 250ms reactive demotion!
-            if demotes > 0 and hrate >= 0.5:
-                prob = max(0.85, 0.25 * prior_p + 0.75 * hrate)
+            (cpu, variance), (wall, _), (eff, _), (mem, _), (pids, _) = (
+                model.predict(prior, feats) for model, prior in zip(self._models, priors))
+            stats = self._phase_obs.get(key)
+            if stats and stats.count >= self.calibration_min_obs:
                 source = "online_calibrated"
-            else:
-                # Empirically verified low-CPU I/O-bound tools (e.g. HTTP/DB/RPC/CLI clients) converge on Call #2
-                # even with zero task labels (`task_group="auto"`), while compute tools use smooth Bayesian shrinkage.
-                k_prior = 1.0 if (demotes == 0 and hrate == 0.0 and ema_cpu < 0.25) else 2.0
-                w = cnt / (cnt + k_prior)
-                prob = (1.0 - w) * prob + w * hrate
-                source = "online_calibrated"
+            promoted = bool(stats and stats.demotion_obs and stats.heavy_rate >= 0.5)
 
-            if prob >= self.heavy_threshold:
-                # Calibrate scaling class online: distinguish true-parallel vs low-parallel oversubscription
-                if prior_scale == "true_parallel":
-                    scaling_class = "true_parallel"
-                elif ema_eff >= self.true_parallel_eff_cores_thresh and ema_pids >= self.true_parallel_pids_thresh:
-                    scaling_class = "true_parallel"
-                elif ema_cpu >= 1.0 or demotes > 0 or prior_scale == "low_parallel":
-                    scaling_class = "low_parallel"
-                else:
-                    scaling_class = "low_parallel"
-            else:
-                scaling_class = "light"
-
-        is_heavy = prob >= self.heavy_threshold
-        if not is_heavy:
-            scaling_class = "light"
-        elif scaling_class == "light":
-            scaling_class = "low_parallel"
-
-        # Phase-aware & workspace-scale-normalized causal execution-duration estimator (for Aging-SJF)
-        dur_key = ""
-        ws_scale = 1.0
-        if not is_heavy:
-            est_exec_s = 0.25
+        parallel = (parallel_prior or eff >= self.true_parallel_eff_cores_thresh
+                    or (eff >= 1.5 and pids >= self.true_parallel_pids_thresh))
+        parallel_cpu = 0.0
+        if eff > 1.05 and cpu > wall:
+            parallel_cpu = min(cpu, (cpu - wall) / (1 - 1 / max(2.0, eff)))
+        if parallel_prior and cpu >= 0.90 and parallel_cpu < 0.5 * cpu:
+            parallel_cpu = min(cpu, max(parallel_cpu, cpu * (1 - 1 / max(1.8, eff)) / 0.5))
+        serial = cpu - parallel_cpu
+        work = min(wall, serial + parallel_cpu / 2, cpu / 2) if parallel else wall
+        pressure = max(cpu / 0.90, eff / self.true_parallel_eff_cores_thresh, mem / 512, pids / 8)
+        prob = pressure / (1 + pressure)
+        if promoted:
+            prob = max(prob, 0.85)
+        if is_lc_group(req.task_group):
+            tier, scaling, prob = "lc", "light", 0.02
+        elif prob < self.heavy_threshold:
+            tier, scaling = "light", "light"
+        elif parallel:
+            burst = (source != "prior" or phase == "inc") and cpu < 2.5 and work < 1.5 and mem < 512
+            tier, scaling = ("aligned_burst" if burst else "heavy_parallel"), "true_parallel"
         else:
-            ws_scale = self._get_ws_scale(req.cwd)
-            prev_heavy = sess_snap[1] if sess_snap is not None else 0
-            phase = _detect_build_phase(req.command, req.cwd, prev_heavy)
-            dur_key = f"{sig}@{phase}"
-            with self._lock:
-                dur_snap = self._dur_stats.get(dur_key)
-
-            if dur_snap is not None and dur_snap[0] >= 1 and dur_snap[1] > 0.0:
-                phase_est = dur_snap[1] * ws_scale
-                if phase == "inc" and sess_snap is not None and sess_snap[4] > 0.0:
-                    est_exec_s = 0.6 * phase_est + 0.4 * sess_snap[4]
-                elif phase != "inc" and sess_snap is not None and sess_snap[3] > 0.0:
-                    est_exec_s = 0.7 * phase_est + 0.3 * sess_snap[3]
-                else:
-                    est_exec_s = phase_est
-            else:
-                # Cold-start phase prior scaled by structural workspace size (zero workload labels)
-                base_prior = 1.5 if phase == "inc" else (8.0 if phase == "race" else 4.0)
-                est_exec_s = base_prior * ws_scale
-        est_exec_s = max(0.25, min(60.0, est_exec_s))
+            tier, scaling = "heavy_serial", "low_parallel"
 
         decision_us = (time.perf_counter() - t0) * 1e6
         with self._lock:
             self.predict_count += 1
             if len(self.decision_us_samples) < 5000:
                 self.decision_us_samples.append(decision_us)
+        return PredictionDecision(is_heavy=scaling != "light", heavy_prob=prob, scaling_class=scaling,
+                                  cmd_class=cls, signature=sig, source=source, decision_us=decision_us,
+                                  estimated_exec_s=work, dur_key=key, ws_scale=ws, pred_cpu_s=cpu,
+                                  pred_wall_s=wall, pred_serial_s=serial, pred_parallel_cpu_s=parallel_cpu,
+                                  pred_eff_cores=eff, pred_mem_mib=mem, pred_pids=pids, uncertainty=variance,
+                                  tier=tier, _features=tuple(feats.items()), _priors=priors)
 
-        return PredictionDecision(
-            is_heavy=is_heavy,
-            heavy_prob=prob,
-            scaling_class=scaling_class,
-            cmd_class=cmd_class,
-            signature=sig,
-            source=source,
-            decision_us=decision_us,
-            estimated_exec_s=est_exec_s,
-            dur_key=dur_key,
-            ws_scale=ws_scale,
-        )
-
-    def observe_completion(
-        self,
-        req: ToolRequest,
-        pred: PredictionDecision,
-        wall_s: float,
-        cpu_s: float,
-        peak_pids: int,
-        peak_mem_mib: float,
-        demoted: bool,
-    ) -> None:
-        """Online post-execution self-calibration hook called after every completed tool execution."""
-        if is_lc_group(req.task_group):
-            return
-        verified_demote = demoted and (cpu_s >= 0.20 or peak_pids >= 8 or peak_mem_mib >= 512.0)
-        was_heavy = (cpu_s >= 1.5) or (wall_s >= 0.45 and cpu_s >= 0.35) or verified_demote
-        is_inc = pred.dur_key.endswith("@inc")
+    def observe_completion(self, req: ToolRequest, pred: PredictionDecision, wall_s: float | None,
+                           cpu_s: float | None, peak_pids: int | None, peak_mem_mib: float | None,
+                           demoted: bool, allocated_p: int | None = None, host_contended: bool = False) -> None:
+        """Update only observed targets, using the features and priors at admission."""
+        if not pred._features:  # Decisions constructed by older callers.
+            pred = self.predict(req)
+        feats = dict(pred._features)
+        cpu, mem, pids = cpu_s or 0., peak_mem_mib or 0., peak_pids or 0
+        eff = (max(0.2, min(16.0, cpu / max(wall_s, 1e-3)))
+               if cpu_s is not None and wall_s is not None else None)
+        verified = demoted and (cpu >= 0.25 or pids >= 8 or mem >= 512)
+        heavy = cpu >= 1.2 or ((eff or 0) >= 1.5 and cpu >= 0.85) or pids >= 8 or mem >= 512 or verified
+        wall_weight = 0.15 if host_contended and (wall_s or 0) > pred.estimated_exec_s * 1.25 else 1.0
+        eff_censored = host_contended and cpu >= 0.85 and eff is not None and eff < pred.pred_eff_cores
+        observations = (cpu_s, wall_s, None if eff_censored else eff, peak_mem_mib, peak_pids)
         with self._lock:
-            sstat = self._sig_stats.get(pred.signature)
-            if sstat is None:
-                sstat = SignatureStats()
-                self._sig_stats[pred.signature] = sstat
-            sstat.update(wall_s=wall_s, cpu_s=cpu_s, peak_pids=peak_pids, peak_mem_mib=peak_mem_mib, demoted=demoted)
-
-            if pred.dur_key and wall_s > 0.0:
-                norm_wall = wall_s / max(0.5, pred.ws_scale)
-                prev_dur = self._dur_stats.get(pred.dur_key)
-                if prev_dur is None:
-                    self._dur_stats[pred.dur_key] = (1, norm_wall)
-                else:
-                    cnt, ema_norm = prev_dur
-                    self._dur_stats[pred.dur_key] = (cnt + 1, 0.65 * ema_norm + 0.35 * norm_wall)
-
-            sess = self._sessions.get(req.agent_id)
-            if sess is None:
-                sess = SessionHistory()
-                self._sessions[req.agent_id] = sess
-            sess.record(cpu_s=cpu_s, wall_s=wall_s, was_heavy=was_heavy, is_inc=is_inc)
+            for model, prior, obs, weight in zip(self._models, pred._priors, observations, (1., wall_weight, 1., 1., 1.)):
+                if obs is not None:
+                    model.update(prior, feats, obs, weight)
+            for table, key in ((self._phase_obs, pred.dur_key), (self._sig_stats, pred.signature)):
+                stats = table.setdefault(key, SignatureStats())
+                stats.update(cpu_s, eff, peak_pids, verified, heavy)
+            sess = self._sessions.setdefault(req.agent_id, SessionHistory())
+            sess.record(pred.signature, cpu_s, heavy)
             self.calibration_updates += 1
 
     def stats_snapshot(self) -> dict[str, Any]:
@@ -512,9 +541,9 @@ class PreExecPredictor:
                         "count": st.count,
                         "heavy_rate": round(st.heavy_rate, 3),
                         "demotions": st.demotion_obs,
-                        "ema_cpu_s": round(st.ema_cpu_s, 2),
-                        "ema_eff_cores": round(st.ema_eff_cores, 2),
-                        "ema_peak_pids": round(st.ema_peak_pids, 1),
+                        "ema_cpu_s": round(st.ema_cpu_s, 2) if st.ema_cpu_s is not None else None,
+                        "ema_eff_cores": round(st.ema_eff_cores, 2) if st.ema_eff_cores is not None else None,
+                        "ema_peak_pids": round(st.ema_peak_pids, 1) if st.ema_peak_pids is not None else None,
                     }
                     for sig, st in list(self._sig_stats.items())[:25]
                 },

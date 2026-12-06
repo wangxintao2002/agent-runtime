@@ -19,7 +19,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shlex
 import signal
 import ssl
 import sys
@@ -34,8 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from runtime.cgroup_manager import format_cpu_list, parse_cpu_range  # noqa: E402
-from runtime.models import ToolRequest, is_lc_group, parse_posix_times_file  # noqa: E402
-from runtime.parallelism import align_environment, align_shell_command  # noqa: E402
+from runtime.models import ToolRequest  # noqa: E402
 from runtime.scheduler import AgentOSRuntime  # noqa: E402
 
 
@@ -332,45 +330,31 @@ class LiveAgentOSServer:
             )
             pred = self.rt.predictor.predict(req)
             lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.rt.acquire_lane(
-                req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s
+                req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s,
+                est_cores=pred.pred_eff_cores, tier=pred.tier,
             )
             t_admit = time.monotonic()
 
+            core_demand = float(held_tokens or 1)
             macro_kind: str | None = None
-            if is_lc_group(task_group):
+            if lane_name == "interactive":
                 self.rt.macro.enter_lc()
                 macro_kind = "lc"
-            elif not pred.is_heavy:
+            elif lane_name == "fast":
                 self.rt.macro.enter_light()
                 macro_kind = "light"
             else:
-                self.rt.macro.enter_heavy()
+                self.rt.macro.enter_heavy(core_demand)
                 macro_kind = "heavy"
 
-            aligned_cmd = align_shell_command(cmd, aligned_p) if aligned_p is not None else cmd
-            aligned_env = align_environment({}, aligned_p) if aligned_p is not None else {}
-
-            safe = "".join(c if c.isalnum() or c in "_-" else "_" for c in call_key)[:56]
-            cpufile: Path = self._pid_dir / f"{safe}.cpu"
-            pidfile: Path | None = None
-            lines = [
-                f"echo $$ > {shlex.quote(str(target_cg / 'cgroup.procs'))} 2>/dev/null || true",
-                f"trap 'times > {shlex.quote(str(cpufile))} 2>/dev/null || true' EXIT",
-            ]
-            if allow_demote:
-                pidfile = self._pid_dir / f"{safe}.pid"
-                lines.append(f"echo $$ > {shlex.quote(str(pidfile))}")
-                self.rt.reactive.register_external_pidfile(call_key, pidfile, allow_demote=True)
-            for k, v in aligned_env.items():
-                lines.append(f"export {k}={shlex.quote(v)}")
-            lines.append(aligned_cmd)
-            wrapped_cmd = f"setsid -w bash -c {shlex.quote(chr(10).join(lines))}"
-
+            wrapped_cmd, pidfile, cpufile = self.rt.prepare_external_command(
+                call_key, self._pid_dir, target_cg, cmd, aligned_p, allow_demote)
+            before = self.rt.cpu_stall_usec()
             with self._lock:
                 self._active_calls[call_key] = {
                     "sess_id": sess_id, "req": req, "pred": pred, "t_admit": t_admit,
                     "held_tokens": held_tokens, "macro_kind": macro_kind, "pidfile": pidfile,
-                    "cpufile": cpufile,
+                    "cpufile": cpufile, "core_demand": core_demand, "stall_before": before, "aligned_p": aligned_p,
                 }
             return {
                 "hookSpecificOutput": {
@@ -399,34 +383,27 @@ class LiveAgentOSServer:
         if st is None:
             return
         exec_s = max(0.0, time.monotonic() - st["t_admit"])
-        mon = {"demoted": False, "peak_pids": 1, "peak_mem_mib": 0.0}
+        mon = {"demoted": False, "sampled": False, "peak_pids": 1, "peak_mem_mib": 0.0}
+        cmd_wall_s = real_cpu_s = None
+        host_contended = False
         if st["pidfile"] is not None:
-            mon = self.rt.reactive.unregister_external(call_key)
-            try:
-                st["pidfile"].unlink(missing_ok=True)
-            except OSError:
-                pass
-        real_cpu_s: float | None = None
-        cpufile = st.get("cpufile")
-        if cpufile is not None:
-            real_cpu_s = parse_posix_times_file(cpufile)
-            try:
-                cpufile.unlink(missing_ok=True)
-            except OSError:
-                pass
+            host_contended = self.rt.host_contended_since(st["stall_before"])
+            mon, cmd_wall_s, real_cpu_s = self.rt.finish_external_command(call_key, st["pidfile"], st["cpufile"])
         mk = st["macro_kind"]
         if mk in ("lc", "qa"):
             self.rt.macro.exit_lc(latency_s=exec_s)
+        elif mk == "light" and mon["demoted"]:
+            self.rt.macro.exit_heavy(1.0)
         elif mk == "light":
             self.rt.macro.exit_light(latency_s=exec_s)
         elif mk == "heavy":
-            self.rt.macro.exit_heavy()
+            self.rt.macro.exit_heavy(st["core_demand"])
         self.rt.release_lane(int(st["held_tokens"]))
-        if self.rt.enable_online_calibration:
+        if self.rt.enable_online_calibration and (cmd_wall_s is not None or real_cpu_s is not None or mon["sampled"]):
             self.rt.predictor.observe_completion(
-                st["req"], st["pred"], wall_s=exec_s,
-                cpu_s=(real_cpu_s if real_cpu_s is not None else exec_s),
-                peak_pids=mon["peak_pids"], peak_mem_mib=mon["peak_mem_mib"], demoted=mon["demoted"],
+                st["req"], st["pred"], wall_s=cmd_wall_s,
+                cpu_s=real_cpu_s, allocated_p=st["aligned_p"], host_contended=host_contended,
+                peak_pids=mon["peak_pids"] if mon["sampled"] else None, peak_mem_mib=mon["peak_mem_mib"] if mon["sampled"] else None, demoted=mon["demoted"],
             )
 
 

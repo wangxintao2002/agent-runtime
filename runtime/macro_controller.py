@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-from runtime.cgroup_manager import RuntimeCgroupDomain
+from runtime.cgroup_manager import RuntimeCgroupDomain, parse_cpu_range
 
 
 class MacroBudgetController:
@@ -28,6 +28,7 @@ class MacroBudgetController:
         qa_burst_ema_thresh_s: float = 1.20,
         poll_s: float = 0.05,
         hysteresis_s: float = 0.06,
+        use_cpu_weight: bool = False,
     ) -> None:
         self.domain = domain
         self.total_cpus = sorted(total_cpus)
@@ -44,6 +45,10 @@ class MacroBudgetController:
         self._lock = threading.Lock()
         self._qa_active = 0
         self._light_active = 0
+        self._heavy_core_demand = 0.0
+        self.use_cpu_weight = use_cpu_weight
+        self._current_weights = (100, 100)
+        self.weight_update_count = 0
         self._heavy_active = 0
         self._llm_inflight: dict[str, str] = {}  # agent_id -> task_group
         self._qa_peak_inflight = 0
@@ -95,14 +100,24 @@ class MacroBudgetController:
             self._light_active = max(0, self._light_active - 1)
         self._wakeup.set()
 
-    def enter_heavy(self) -> None:
+    def demote_light(self) -> None:
+        """Transfer a live fast-lane call to the shared heavy lane after migration."""
         with self._lock:
+            self._light_active = max(0, self._light_active - 1)
             self._heavy_active += 1
+            self._heavy_core_demand += 1.0
         self._wakeup.set()
 
-    def exit_heavy(self) -> None:
+    def enter_heavy(self, core_demand: float = 2.0) -> None:
+        with self._lock:
+            self._heavy_active += 1
+            self._heavy_core_demand += max(0.0, core_demand)
+        self._wakeup.set()
+
+    def exit_heavy(self, core_demand: float = 2.0) -> None:
         with self._lock:
             self._heavy_active = max(0, self._heavy_active - 1)
+            self._heavy_core_demand = max(0.0, self._heavy_core_demand - core_demand) if self._heavy_active else 0.0
         self._wakeup.set()
 
     def enter_llm_wait(self, agent_id: str, task_group: str = "auto") -> None:
@@ -125,6 +140,20 @@ class MacroBudgetController:
 
     # --- Core budget calculation ---
 
+    def compute_desired_lane_weights(self) -> tuple[int, int]:
+        with self._lock:
+            fast = float(self._light_active)
+            heavy = max(0.0, self._heavy_core_demand) or float(self._heavy_active * 2)
+        if fast <= 0:
+            return (100, 1000) if heavy > 0 else (100, 100)
+        if heavy <= 0:
+            return (1000, 100)
+        fair_ceil = max(self.n_cpus / 2, self.n_cpus * fast / (fast + heavy))
+        fast_cores = min(fast + 0.5, fair_ceil)
+        heavy_cores = max(1.0, self.n_cpus - fast_cores)
+        return (max(50, min(5000, round(100 * fast_cores))),
+                max(50, min(5000, round(100 * heavy_cores))))
+
     def compute_desired_heavy_cpus(self, now_s: float | None = None) -> list[int]:
         """Compute work-conserving heavy CPU list using demand-proportional reservation & fairness floor.
 
@@ -143,6 +172,8 @@ class MacroBudgetController:
             qa_ema = self._qa_latency_ema_s
             last_busy = self._last_sensitive_busy_s
 
+        if self.use_cpu_weight and qa == 0:
+            return list(self.total_cpus)
         if qa == 0 and lt == 0:
             # Brief hysteresis avoids rapid oscillation between back-to-back steps; bypassed by proactive LLM reclaim!
             if last_busy > 0.0 and (now - last_busy) < self.hysteresis_s:
@@ -186,12 +217,32 @@ class MacroBudgetController:
 
     def start(self) -> None:
         if self.domain is not None:
-            slices = self.domain.set_heavy_cpus(self._current_heavy_cpus)
+            if self.use_cpu_weight:
+                # Domain creation already partitioned the full cpuset.
+                slices = {name: parse_cpu_range((group / "cpuset.cpus").read_text())
+                          for name, group in self.domain.heavy_slots.items()}
+            else:
+                slices = self.domain.set_heavy_cpus(self._current_heavy_cpus)
             with self._lock:
                 self._slot_widths = {sn: len(cs) for sn, cs in slices.items()}
         self._thread.start()
 
     def _apply_if_changed(self) -> None:
+        if self.use_cpu_weight:
+            weights = self.compute_desired_lane_weights()
+            if weights != self._current_weights:
+                try:
+                    if self.domain is not None:
+                        self.domain.set_lane_weights(*weights)
+                    with self._lock:
+                        self._current_weights = weights
+                        self.weight_update_count += 1
+                except (PermissionError, FileNotFoundError):
+                    # Delegation can be revoked while the runtime is active.
+                    with self._lock:
+                        self.use_cpu_weight = False
+                except OSError:
+                    pass  # Retry the unapplied weights on the next controller tick.
         desired = self.compute_desired_heavy_cpus()
         with self._lock:
             changed = (desired != self._current_heavy_cpus)
@@ -234,6 +285,11 @@ class MacroBudgetController:
                 "qa_peak_inflight": self._qa_peak_inflight,
                 "qa_latency_ema_s": round(self._qa_latency_ema_s, 4),
                 "light_active": self._light_active,
+                "use_cpu_weight": self.use_cpu_weight,
+                "weight_update_count": self.weight_update_count,
+                "current_fast_weight": self._current_weights[0],
+                "current_heavy_weight": self._current_weights[1],
+                "heavy_core_demand": self._heavy_core_demand,
                 "heavy_active": self._heavy_active,
                 "llm_inflight_agents": len(self._llm_inflight),
                 "reconfig_count": self.reconfig_count,

@@ -1,13 +1,25 @@
 """Unit tests for PreExecPredictor: cold-start prior, session causality, online self-calibration, and <1ms latency."""
 from __future__ import annotations
 
+from dataclasses import replace
+import json
+import math
 from pathlib import Path
+import subprocess
+import tempfile
+import threading
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from runtime.models import ToolRequest
-from runtime.predictor import PreExecPredictor
+from runtime.agentos_cli import LiveAgentOSServer
+from runtime.bench_phase_shift_ablation import PolicyGateway
+from runtime.claude_gateway import SessionSpec
+from runtime.eval_predictor_online import evaluate
+from runtime.scheduler import AgentOSRuntime
+from runtime.models import ToolRequest, command_metrics_script, parse_cmd_metrics_file
+from runtime.predictor import PreExecPredictor, _OnlineLogRidge, _estimate_input_bytes_log
 
 
 def _req(cmd: str, tool: str = "Bash", agent: str = "a1", group: str = "code") -> ToolRequest:
@@ -172,6 +184,202 @@ class TestPreExecPredictor(unittest.TestCase):
             dl_inc = p.predict(ToolRequest("c3", "a_l", "auto", "Bash", "ninja -C build", ws_large))
             self.assertTrue(dl_inc.dur_key.endswith("@inc"))
             self.assertLess(dl_inc.estimated_exec_s, dl_cold.estimated_exec_s)
+
+    def test_diagonal_kalman_gain_and_drift(self) -> None:
+        model = _OnlineLogRidge()
+        feats = {"phase": 1., "shared": .5}
+        prior = 2.
+        initial, variance = model.predict(prior, feats)
+        self.assertEqual(initial, prior)
+        self.assertEqual(variance, 1.25)
+        model.update(prior, feats, 8., weight=.5)
+        estimate, new_variance = model.predict(prior, feats)
+        self.assertAlmostEqual(estimate, 2 * math.exp(1.25 / 2.25 * math.log(4)))
+        self.assertAlmostEqual(model.w["shared"], .5 / 2.25 * math.log(4))
+        self.assertLess(new_variance, variance)
+        for target in (8., .5):
+            for _ in range(70):
+                before, _ = model.predict(prior, feats)
+                model.update(prior, feats, target)
+                after, _ = model.predict(prior, feats)
+                self.assertLessEqual(abs(after - target), abs(before - target) + 1e-12)
+                self.assertGreaterEqual((target - after) * (target - before), -1e-12)
+            self.assertAlmostEqual(after, target, places=5)
+        self.assertEqual(max(model.g.values()), 6.)
+
+    def test_one_incremental_observation_does_not_train_cold_build(self) -> None:
+        for cmd in ("ninja", "cargo test --workspace"):
+            with self.subTest(cmd=cmd), tempfile.TemporaryDirectory() as d:
+                ws = Path(d)
+                p = PreExecPredictor()
+                req = replace(_req(cmd), cwd=ws)
+                cold = p.predict(req)
+                self.assertEqual(cold.tier, "heavy_parallel")
+                (ws / "build").mkdir()
+                marker = ws / "build/CMakeCache.txt"
+                marker.touch()
+                inc = p.predict(req)
+                self.assertEqual(inc.tier, "aligned_burst")
+                p.observe_completion(req, inc, .11, .12, 3, 48., False)
+                self.assertEqual(p.predict(req).tier, "light")
+                marker.unlink()
+                fresh = p.predict(replace(req, agent_id="new"))
+                self.assertTrue(fresh.dur_key.endswith("@cold"))
+                self.assertEqual(fresh.tier, "heavy_parallel")
+                self.assertEqual(p.predict(req).dur_key, inc.dur_key)
+
+    def test_stream_and_io_client_graduate_after_one_observation(self) -> None:
+        for cmd, wall in (("zstd -T0 a.dat", .12), ("python api_client.py", .95)):
+            with self.subTest(cmd=cmd):
+                req = _req(cmd)
+                predictor = PreExecPredictor()
+                before = predictor.predict(req)
+                self.assertTrue(before.is_heavy)
+                predictor.observe_completion(req, before, wall, .04, 1, 28., False)
+                self.assertEqual(predictor.predict(req).tier, "light")
+
+    def test_input_scale_generalizes_and_is_captured_before_execution(self) -> None:
+        p = PreExecPredictor()
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d)
+            for name, size in (("tiny", 4096), ("big", 2**24), ("unseen", 2**23)):
+                with (ws / name).open("wb") as f:
+                    f.truncate(size)
+            self.assertAlmostEqual(_estimate_input_bytes_log("jq . big", ws), math.log1p(2**12) / 8)
+            self.assertAlmostEqual(_estimate_input_bytes_log("jq . b*", ws), math.log1p(2**12) / 8)
+            small, big, unseen = [replace(_req("jq . " + name), cwd=ws) for name in ("tiny", "big", "unseen")]
+            p.observe_completion(small, p.predict(small), .03, .03, 1, 10., False)
+            admission = p.predict(big)
+            (ws / "big").unlink()
+            p.observe_completion(big, admission, 2.5, 2., 1, 50., False)
+            self.assertGreater(p.predict(unseen).pred_cpu_s, p.predict(small).pred_cpu_s)
+
+    def test_contention_guard_and_two_core_work(self) -> None:
+        for cmd in ("ninja -C build", "node --test tests/*.js"):
+            req = _req(cmd)
+            p = PreExecPredictor(inspect_files=False)
+            initial = p.predict(req)
+            p.observe_completion(req, initial, wall_s=24., cpu_s=4., peak_pids=5,
+                                 peak_mem_mib=200., demoted=False, allocated_p=2, host_contended=True)
+            cold = p.predict(replace(req, agent_id="fresh"))
+            self.assertEqual(cold.scaling_class, "true_parallel")
+            self.assertEqual(cold.pred_eff_cores, initial.pred_eff_cores)
+            self.assertLess(cold.pred_cpu_s, initial.pred_cpu_s)
+            self.assertLessEqual(cold.estimated_exec_s, cold.pred_cpu_s / 2)
+            self.assertGreater(cold.pred_parallel_cpu_s, 0)
+            self.assertAlmostEqual(cold.pred_serial_s + cold.pred_parallel_cpu_s, cold.pred_cpu_s)
+            if cmd.startswith("node"):
+                self.assertEqual(cold.signature, "node:--test")
+            other = PreExecPredictor(inspect_files=False)
+            other.observe_completion(req, other.predict(req), 24., 4., 5, 200., False)
+            clean = other.predict(replace(req, agent_id="fresh"))
+            self.assertLess(clean.pred_eff_cores, cold.pred_eff_cores)
+            self.assertGreater(clean.pred_wall_s, cold.pred_wall_s)
+
+    def test_command_metrics_preserve_streams_exit_and_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "a 'quoted' name"
+            cmd = "echo output; echo diagnostic >&2; sleep .04; exec bash -c 'exit 19'"
+            result = subprocess.run(["bash", "-c", command_metrics_script(cmd, path)],
+                                    capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (19, "output\n", "diagnostic\n"))
+            wall, cpu = parse_cmd_metrics_file(path)
+            self.assertGreaterEqual(wall, .035)
+            self.assertGreaterEqual(cpu, 0.)
+            path.write_text("10.5 11.5\n0m1.000s 0m0.500s\n0m2.000s 0m0.500s\n")
+            baseline = Path(str(path) + ".start")
+            baseline.write_text("0m0.800s 0m0.200s\n0m1.500s 0m0.250s\n")
+            self.assertEqual(parse_cmd_metrics_file(path), (1., 1.25))
+            baseline.unlink()
+            self.assertEqual(parse_cmd_metrics_file(path), (1., None))
+            path.unlink()
+            self.assertEqual(parse_cmd_metrics_file(path), (None, None))
+
+    def test_interleaved_eval_observes_only_after_post(self) -> None:
+        def write(path, events):
+            path.mkdir()
+            with (path / "events.jsonl").open("w") as f:
+                for ts, kind, cid in events:
+                    hook = dict(hook_event_name=kind, tool_name="Bash", tool_use_id=cid,
+                                tool_input={"command": "ninja"}, session_id="same")
+                    print(json.dumps(dict(monotonic_s=ts, event="hook", payload=hook)), file=f)
+
+        with tempfile.TemporaryDirectory() as d:
+            a, b = Path(d) / "a", Path(d) / "b"
+            write(a, [(1, "PreToolUse", "1"), (10, "PostToolUse", "1")])
+            write(b, [(2, "PreToolUse", "1"), (3, "PostToolUseFailure", "1"),
+                      (4, "PreToolUse", "2"), (5, "PostToolUse", "2"), (6, "PreToolUse", "3")])
+            with patch("runtime.predictor._scan_workspace_scale", side_effect=AssertionError):
+                rows, counts = evaluate([a, b])
+            first, second, last = rows["wall"]
+            self.assertEqual(first.ema, last.ema)
+            self.assertEqual(first.ridge, last.ridge)
+            self.assertAlmostEqual(second.ema, 1.)
+            self.assertNotEqual(second.ridge, first.ridge)
+            self.assertEqual(counts["failed"], 1)
+            self.assertEqual(counts["incomplete"], 1)
+            self.assertEqual(counts["missing_cpu"], 3)
+            self.assertFalse(rows["cpu"])
+
+    def test_direct_argv_and_bash_hooks_collect_command_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            domain = Mock(root=root, fast_lane=root, lc_lane=root, heavy_shared=root, has_cpu_weight=True, memory_max_gib=1)
+            with patch("runtime.scheduler.RuntimeCgroupDomain.create", return_value=domain), \
+                 patch("runtime.scheduler.TelemetryCollector.start"), patch("runtime.scheduler.MacroBudgetController.start"):
+                rt = AgentOSRuntime([0, 1], numa_node=0)
+            try:
+                argv = (sys.executable, "-c", "import sys; sys.exit(0 if sys.argv[1] == '$#' else 9)", "$#")
+                res = rt.run_tool(replace(_req("python helper.py"), cwd=root, argv=argv))
+                self.assertTrue(res.ok, res.error)
+                self.assertIsNotNone(res.cpu_s)
+                self.assertGreaterEqual(res.exec_s, res.cmd_wall_s)
+                self.assertEqual(rt.macro.snapshot()["heavy_core_demand"], 0.)
+                spec = SessionSpec("sid", "agent", "auto", [])
+                req = {"session_id": "sid", "tool_input": {"command": "sleep .10"}, "cwd": td,
+                       "tool_name": "Bash", "tool_use_id": "id", "hook_event_name": "PreToolUse"}
+                for mode in ("agentos_full", "os_shared", "rubik_style_reactive", "live"):
+                    with self.subTest(mode=mode):
+                        if mode == "live":
+                            gw = LiveAgentOSServer.__new__(LiveAgentOSServer)
+                            gw.hook_requests = 0
+                            def hook(payload):
+                                return gw._handle_hook(payload, "lc")
+                        else:
+                            gw = PolicyGateway.__new__(PolicyGateway)
+                            gw.managed = mode != "os_shared"
+                            gw.policy_id = mode
+                            gw._global_fifo_sem = None
+                            gw.call_records = []
+                            def hook(payload):
+                                return gw._handle_hook(spec, payload)
+                        gw.rt, gw._active_calls, gw._lock = rt, {}, threading.Lock()
+                        gw._pid_dir = root / mode
+                        gw._pid_dir.mkdir()
+                        response = hook(req)
+                        if mode == "os_shared":
+                            self.assertEqual(response, {})
+                            self.assertFalse(rt.reactive._external)
+                            hook({**req, "hook_event_name": "PostToolUse"})
+                            self.assertEqual(list(gw._pid_dir.iterdir()), [])
+                            continue
+                        script = response["hookSpecificOutput"]["updatedInput"]["command"]
+                        with rt.reactive._lock:
+                            tracked = rt.reactive._external["sid:id"]
+                            self.assertEqual(tracked["allow_demote"], mode in ("agentos_full", "rubik_style_reactive"))
+                        subprocess.run(["bash", "-c", script], check=True, timeout=3)
+                        hook({**req, "hook_event_name": "PostToolUse"})
+                        self.assertEqual(list(gw._pid_dir.iterdir()), [])
+                        self.assertFalse(rt.reactive._external)
+                        if mode != "live":
+                            record = gw.call_records[0]
+                            self.assertIsNotNone(record.cpu_s)
+                            self.assertGreaterEqual(record.cmd_wall_s, .09)
+                            self.assertGreaterEqual(record.exec_s, record.cmd_wall_s)
+                            self.assertTrue(record.usage_sampled)
+                self.assertEqual(rt.macro.snapshot()["qa_active"], 0)
+            finally:
+                rt.reactive.stop()
 
 
 if __name__ == "__main__":

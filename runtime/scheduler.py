@@ -13,16 +13,19 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import uuid
 import threading
 import time
 from typing import Any, Callable
 
-from runtime.cgroup_manager import RuntimeCgroupDomain, TelemetryCollector, read_kv_int
+from runtime.cgroup_manager import RuntimeCgroupDomain, TelemetryCollector, read_psi
 from runtime.macro_controller import MacroBudgetController
-from runtime.models import ToolExecutionResult, ToolRequest, is_lc_group
+from runtime.models import ToolExecutionResult, ToolRequest, command_metrics_script, is_lc_group, parse_cmd_metrics_file
 from runtime.parallelism import align_argv, align_environment, align_shell_command
 from runtime.predictor import PreExecPredictor
 from runtime.reactive_fallback import ReactiveFallbackMonitor
@@ -114,13 +117,12 @@ class AdaptiveParallelGate:
         budget = max(1, int(heavy_budget_cores))
         m_scale = memory_backpressure_scale(mem_ratio) if self.enable_memory_backpressure else 1.0
         eff_tokens = max(1, int(round(budget * m_scale)))
-        # Fundamental invariant: under normal memory, cap `k_cap <= eff_tokens // 2` so every admitted
-        # true-parallel tool receives >= 2 cores and NEVER degenerates into serial `p=1` (Exp 6a).
+        # Under memory pressure both the worker budget and slot count shrink.
         two_core_cap = max(1, eff_tokens // 2)
         if m_scale >= 0.99:
-            # Abundant RAM (< 65%): core-saturating bounded concurrency (~75% of heavy budget, >= max_slots)
+            # Abundant RAM (< 65%): core-saturating bounded concurrency (~70% of heavy budget, >= max_slots)
             # paired with Aging-SJF keeps all heavy cores utilized without thrashing light clean-core bursts.
-            k_cap = max(self.max_slots, int(round(budget * 0.75)))
+            k_cap = max(self.max_slots, int(round(budget * 0.70)))
         elif m_scale >= 0.70:
             k_cap = max(1, min(self.max_slots, two_core_cap, int(round(self.max_slots * 0.75))))
         elif m_scale >= 0.40:
@@ -155,9 +157,11 @@ class AdaptiveParallelGate:
         budget_fn: Callable[[], int],
         mem_ratio_fn: Callable[[], float],
         est_exec_s: float = 2.0,
+        est_cores: float = 2.0,
+        tier: str = "heavy_parallel",
     ) -> int:
         """Wait in Aging-SJF order until memory & slot budget allow admission; return aligned `p`."""
-        clamped_est = max(0.25, min(60.0, float(est_exec_s)))
+        clamped_est = max(0.0, float(est_exec_s))
         with self._cond:
             ticket = self._next_ticket
             self._next_ticket += 1
@@ -176,7 +180,7 @@ class AdaptiveParallelGate:
 
                     now = time.monotonic()
                     is_best = self._is_best_waiter_locked(ticket, now)
-                    mem_blocked = (m_scale < 0.75 and self._active >= 1 and self._allocated_tokens >= eff_tokens)
+                    mem_blocked = (m_scale < 1.0 and self._active >= 1 and self._allocated_tokens >= eff_tokens)
                     if is_best and self._active < k_cap and not mem_blocked:
                         # `self._waiting` already includes self; count live active+waiting and recent local peers
                         peers = max(
@@ -187,12 +191,13 @@ class AdaptiveParallelGate:
                         # Under tight memory backpressure, strictly stay within remaining token headroom.
                         # Under normal memory, keep `p >= 2` (never serial `-j1`) while scaling 1->16, 2->8, 4->4, 8+->2.
                         if m_scale < 1.0:
-                            peers = min(peers, k_cap)
                             rem = max(1, eff_tokens - self._allocated_tokens)
-                            fair_p = max(1, min(rem, eff_tokens // peers))
+                            fair_p = max(1, min(rem, eff_tokens // peers, max(1, round(est_cores))))
                         else:
                             p_div = min(peers, max(1, eff_tokens // 2))
                             fair_p = max(1, eff_tokens // p_div)
+                            if peers > 4:
+                                fair_p = min(fair_p, max(2, round(est_cores)))
 
                         self._active += 1
                         self._allocated_tokens += fair_p
@@ -268,10 +273,12 @@ class AgentOSRuntime:
         self.macro = MacroBudgetController(
             domain=self.domain if enable_macro_reclaim else None,
             total_cpus=self.cpus,
+            use_cpu_weight=self.domain.has_cpu_weight and enable_macro_reclaim,
         )
         self.reactive = ReactiveFallbackMonitor(
             demote_cgroup=self.domain.heavy_shared,
             trigger_s=reactive_trigger_s,
+            on_demote=self.macro.demote_light,
         )
         self.telemetry = TelemetryCollector(self.domain)
 
@@ -311,7 +318,8 @@ class AgentOSRuntime:
     # --- Unified lane admission & release (shared by `run_tool` and `claude_gateway`) ---
 
     def acquire_lane(
-        self, req: ToolRequest, pred_heavy: bool, scaling_class: str, est_exec_s: float = 2.0
+        self, req: ToolRequest, pred_heavy: bool, scaling_class: str, est_exec_s: float = 2.0,
+        est_cores: float = 2.0, tier: str | None = None,
     ) -> tuple[str, Path, int | None, int, bool]:
         """Select lane, apply adaptive concurrency/memory admission, return:
         `(lane_name, target_cgroup, aligned_p, held_tokens, allow_reactive_demote)`.
@@ -326,12 +334,13 @@ class AgentOSRuntime:
         if not pred_heavy:
             return "fast", self.domain.fast_lane, None, 0, self.enable_reactive_fallback
 
-        if scaling_class == "true_parallel":
+        if scaling_class == "true_parallel" or tier in ("aligned_burst", "heavy_parallel"):
             p_tokens = self.parallel_gate.acquire(
                 agent_id=req.agent_id,
                 budget_fn=self.macro.current_heavy_budget,
                 mem_ratio_fn=lambda: self.telemetry.live_mem_ratio(fresh=True),
                 est_exec_s=est_exec_s,
+                est_cores=est_cores, tier=tier or "heavy_parallel",
             )
             aligned_p = p_tokens if self.enable_alignment else None
             return "heavy_parallel", self.domain.heavy_shared, aligned_p, p_tokens, False
@@ -344,6 +353,49 @@ class AgentOSRuntime:
         if held_tokens > 0:
             self.parallel_gate.release(held_tokens)
 
+    def cpu_stall_usec(self) -> int | None:
+        """Cumulative wall microseconds with runnable work waiting for CPU in this domain."""
+        try:
+            return read_psi(self.domain.root / "cpu.pressure")["some"]["total_usec"]
+        except (OSError, KeyError):
+            return None
+
+    def host_contended_since(self, before: int | None) -> bool:
+        if before is None:
+            return False
+        after = self.cpu_stall_usec()
+        return after is not None and after > before
+
+    def prepare_external_command(self, call_key: str, directory: Path, target: Path | None, command: str,
+                                 aligned_p: int | None, allow_demote: bool) -> tuple[str, Path, Path]:
+        stem = uuid.uuid4().hex
+        pidfile, cpufile = directory / f"{stem}.pid", directory / f"{stem}.cpu"
+        lines = []
+        if target is not None:
+            lines.append(f"echo $$ > {shlex.quote(str(target / 'cgroup.procs'))} 2>/dev/null || true")
+        lines.append(f"echo $$ > {shlex.quote(str(pidfile))}")
+        if aligned_p is not None:
+            command = align_shell_command(command, aligned_p)
+            lines.extend(f"export {k}={shlex.quote(v)}" for k, v in align_environment({}, aligned_p).items())
+        lines.append(command_metrics_script(command, cpufile))
+        self.reactive.register_external_pidfile(call_key, pidfile, allow_demote=allow_demote)
+        return "setsid -w bash -c " + shlex.quote("\n".join(lines)), pidfile, cpufile
+
+    def finish_external_command(self, call_key: str, pidfile: Path, cpufile: Path | None):
+        mon = self.reactive.unregister_external(call_key)
+        try:
+            wall, cpu = parse_cmd_metrics_file(cpufile) if cpufile is not None else (None, None)
+            return mon, wall, cpu
+        finally:
+            paths = [pidfile]
+            if cpufile is not None:
+                paths.extend((cpufile, Path(str(cpufile) + ".start")))
+            for path in paths:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     # --- Core supervised tool execution ---
 
     def run_tool(self, req: ToolRequest) -> ToolExecutionResult:
@@ -354,96 +406,93 @@ class AgentOSRuntime:
         t_arrive = time.monotonic()
 
         lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.acquire_lane(
-            req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s
+            req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s,
+            est_cores=pred.pred_eff_cores, tier=pred.tier,
         )
         t_admit = time.monotonic()
 
+        core_demand = float(held_tokens or 1)
         # Notify macro controller of live group activity
-        if is_lc_group(req.task_group):
+        if lane_name == "interactive":
             self.macro.enter_lc()
-        elif not pred.is_heavy:
+        elif lane_name == "fast":
             self.macro.enter_light()
         else:
-            self.macro.enter_heavy()
+            self.macro.enter_heavy(core_demand)
 
         base_env = dict(os.environ)
         base_env.update(req.env)
         run_env = align_environment(base_env, aligned_p) if self.enable_alignment else base_env
 
         if req.argv is not None:
-            exec_argv = align_argv(req.argv, aligned_p) if self.enable_alignment else list(req.argv)
+            argv = align_argv(req.argv, aligned_p) if self.enable_alignment else req.argv
+            cmd_str = "exec -- " + shlex.join(argv) if argv else "exit 2"
         elif req.tool_name == "Grep":
             rg_bin = shutil.which("rg") or "grep"
-            exec_argv = [rg_bin, "--no-heading", "--color", "never", "-n", req.command, str(req.cwd)]
+            cmd_str = shlex.join([rg_bin, "--no-heading", "--color", "never", "-n", req.command, str(req.cwd)])
         else:
             cmd_str = align_shell_command(req.command, aligned_p) if self.enable_alignment else req.command
-            exec_argv = ["/bin/bash", "--noprofile", "--norc", "-c", cmd_str]
 
-        try:
-            cpu_before_usec = read_kv_int(target_cg / "cpu.stat")["usage_usec"]
-        except OSError:
-            cpu_before_usec = 0
-
+        before = self.cpu_stall_usec()
+        cmd_wall_s = real_cpu_s = None
         rc = 0
         timed_out = False
         err: str | None = None
-        mon_info = {"demoted": False, "peak_pids": 1, "peak_mem_mib": 0.0}
+        mon_info = {"demoted": False, "sampled": False, "peak_pids": 1, "peak_mem_mib": 0.0}
 
         try:
-            proc = subprocess.Popen(
-                [sys.executable, str(ENTER_CGROUP), str(target_cg), str(req.cwd), *exec_argv],
-                env=run_env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-            )
-            self.reactive.register(proc, allow_demote=allow_demote)
-            try:
-                _, stderr_b = proc.communicate(timeout=req.timeout_s)
-                rc = proc.returncode
-                if rc != 0 and not req.expected_failed:
-                    err = stderr_b.decode("utf-8", errors="replace")[-260:]
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                rc = -9
+            with tempfile.TemporaryDirectory(prefix="agentos_cmd_") as temp:
+                cpufile = Path(temp) / "metrics"
+                exec_argv = ["/bin/bash", "--noprofile", "--norc", "-c", command_metrics_script(cmd_str, cpufile)]
+                proc = subprocess.Popen(
+                    [sys.executable, str(ENTER_CGROUP), str(target_cg), str(req.cwd), *exec_argv],
+                    env=run_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                )
+                self.reactive.register(proc, allow_demote=allow_demote)
                 try:
-                    os.killpg(proc.pid, 9)
-                except OSError:
-                    proc.kill()
-                proc.wait(timeout=5.0)
-                err = f"timeout>{req.timeout_s}s"
-            finally:
-                mon_info = self.reactive.unregister(proc.pid)
+                    _, stderr_b = proc.communicate(timeout=req.timeout_s)
+                    rc = proc.returncode
+                    if rc != 0 and not req.expected_failed:
+                        err = stderr_b.decode("utf-8", errors="replace")[-260:]
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    rc = -9
+                    try:
+                        os.killpg(proc.pid, 9)
+                    except OSError:
+                        proc.kill()
+                    proc.wait(timeout=5.0)
+                    err = f"timeout>{req.timeout_s}s"
+                finally:
+                    mon_info = self.reactive.unregister(proc.pid)
+                cmd_wall_s, real_cpu_s = parse_cmd_metrics_file(cpufile)
         except Exception as exc:
             rc = -1
             err = repr(exc)
         finally:
             t_end = time.monotonic()
             exec_s = max(0.0, t_end - t_admit)
-            if is_lc_group(req.task_group):
+            if lane_name == "interactive":
                 self.macro.exit_lc(latency_s=exec_s)
-            elif not pred.is_heavy:
+            elif lane_name == "fast" and not mon_info["demoted"]:
                 self.macro.exit_light(latency_s=exec_s)
             else:
-                self.macro.exit_heavy()
+                self.macro.exit_heavy(core_demand)
             self.release_lane(held_tokens)
 
-        try:
-            cpu_after_usec = read_kv_int(target_cg / "cpu.stat")["usage_usec"]
-            lane_cpu_s = max(0.0, (cpu_after_usec - cpu_before_usec) / 1e6)
-        except OSError:
-            lane_cpu_s = 0.0
-        est_cpu_s = lane_cpu_s if held_tokens > 0 else min(lane_cpu_s, exec_s * max(1, mon_info["peak_pids"]))
-
-        if self.enable_online_calibration:
+        if self.enable_online_calibration and (cmd_wall_s is not None or real_cpu_s is not None or mon_info["sampled"]):
             self.predictor.observe_completion(
                 req=req,
                 pred=pred,
-                wall_s=exec_s,
-                cpu_s=est_cpu_s,
-                peak_pids=mon_info["peak_pids"],
-                peak_mem_mib=mon_info["peak_mem_mib"],
+                wall_s=cmd_wall_s,
+                cpu_s=real_cpu_s,
+                allocated_p=aligned_p, host_contended=self.host_contended_since(before),
+                peak_pids=mon_info["peak_pids"] if mon_info["sampled"] else None,
+                peak_mem_mib=mon_info["peak_mem_mib"] if mon_info["sampled"] else None,
                 demoted=mon_info["demoted"],
             )
 
@@ -461,7 +510,8 @@ class AgentOSRuntime:
             wait_s=max(0.0, t_admit - t_arrive),
             exec_s=exec_s,
             total_s=max(0.0, t_end - t_arrive),
-            cpu_s=est_cpu_s,
+            cpu_s=real_cpu_s,
+            cmd_wall_s=cmd_wall_s, usage_sampled=mon_info["sampled"],
             peak_mem_mib=mon_info["peak_mem_mib"],
             peak_pids=mon_info["peak_pids"],
             demoted=mon_info["demoted"],

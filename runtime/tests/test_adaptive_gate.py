@@ -6,8 +6,11 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runtime.macro_controller import MacroBudgetController
+from runtime.reactive_fallback import ReactiveFallbackMonitor
 from runtime.scheduler import AdaptiveParallelGate, default_heavy_slots, memory_backpressure_scale
 
 
@@ -192,6 +195,62 @@ class TestAdaptiveParallelGate(unittest.TestCase):
         self.assertEqual(held[-1], 2)
         for p in held:
             gate.release(p)
+
+    def test_burst_waits_at_unified_slot_cap(self) -> None:
+        gate = AdaptiveParallelGate(8, 16)
+        self.assertEqual(gate._effective_limits(14, .2)[1], 10)
+        self.assertEqual(gate._effective_limits(16, .2)[1], 11)
+        held = [gate.acquire(str(i), lambda: 16, lambda: .2) for i in range(11)]
+        admitted = threading.Event()
+
+        def burst():
+            p = gate.acquire("burst", lambda: 16, lambda: .2, .01, 2., "aligned_burst")
+            admitted.set()
+            gate.release(p)
+
+        thread = threading.Thread(target=burst, daemon=True)
+        thread.start()
+        try:
+            self.assertFalse(admitted.wait(.08))
+            self.assertEqual(gate.snapshot()["active_parallel"], 11)
+            gate.release(held.pop())
+            self.assertTrue(admitted.wait(1.))
+        finally:
+            for tokens in held:
+                gate.release(tokens)
+            thread.join(1.)
+
+    def test_estimated_cores_limits_work_under_pressure(self) -> None:
+        gate = AdaptiveParallelGate(8, 16)
+        self.assertEqual(gate.acquire("a", lambda: 16, lambda: .75, est_cores=1.), 1)
+        gate.release(1)
+        self.assertEqual(gate.acquire("a", lambda: 16, lambda: .75, est_cores=4.), 4)
+        gate.release(4)
+
+    def test_reactive_cpu_parallelism_and_migration(self) -> None:
+        macro = MacroBudgetController(None, list(range(16)), use_cpu_weight=True)
+        macro.enter_light()
+        monitor = ReactiveFallbackMonitor(Path("/unused"), on_demote=macro.demote_light)
+        for cpu, eff, pids, mem, expected in [
+            (.5, 1., 4, 10., False), (.9, 1.39, 5, 50., False), (.4, 2., 2, 80., True),
+            (.01, .2, 8, 50., True), (.01, .2, 1, 512., True), (1.25, 1., 2, 10., True),
+        ]:
+            self.assertEqual(monitor._should_demote(cpu, eff, pids, mem), expected)
+        tight = ReactiveFallbackMonitor(Path("/unused"), trigger_s=.15)
+        self.assertTrue(tight._should_demote(.15, 1., 1, 10.))
+        monitor.register(Mock(pid=123), allow_demote=True)
+        info = monitor._tracked[123]
+        with patch("runtime.reactive_fallback.sample_pgid_metrics", return_value=(8, 50., .4)), \
+             patch("runtime.reactive_fallback.migrate_pgid_to_cgroup", side_effect=[0, 2]) as migrate:
+            for expected in (False, True, True):
+                monitor._sample(monitor._tracked, 123, info, 123, info["first_seen_s"])
+                self.assertEqual(info["demoted"], expected)
+            self.assertEqual(migrate.call_count, 2)
+            self.assertEqual(monitor.demotion_count, 1)
+            self.assertEqual(macro.compute_desired_lane_weights(), (100, 1000))
+            self.assertEqual(macro.snapshot()["heavy_core_demand"], 1.)
+            macro.exit_heavy(1.)
+            self.assertEqual(macro.compute_desired_lane_weights(), (100, 100))
 
 
 if __name__ == "__main__":

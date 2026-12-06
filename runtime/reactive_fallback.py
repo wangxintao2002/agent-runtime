@@ -1,20 +1,12 @@
-"""250 ms Reactive Process-Group Fallback Monitor & Per-Process Usage Sampler.
-
-Safeguards the fast-lane against prediction false negatives and unknown black-box heavy scripts
-(directly validated by Experiment 5b):
-  - Polls fast-lane tool subprocesses every `poll_s` (default 50 ms).
-  - Samples live per-pgid PID count and RSS memory so completion telemetry feeds back accurately
-    into `PreExecPredictor.observe_completion()`.
-  - Recursively migrates any fast-lane process group exceeding `trigger_s` (default 250 ms) OR
-    `pid_burst_threshold` into `heavy_shared`, marking `demoted=True` for immediate online learning!
-"""
+"""Sample live process trees and demote fast-lane calls on CPU, PID or memory pressure."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from runtime.cgroup_manager import migrate_pgid_to_cgroup, sample_pgid_metrics
 
@@ -29,9 +21,15 @@ class ReactiveFallbackMonitor:
         pid_burst_threshold: int = 8,
         mem_burst_mib: float = 512.0,
         poll_s: float = 0.05,
+        single_core_trigger_s: float | None = None,
+        on_demote: Callable[[], None] | None = None,
     ) -> None:
         self.demote_cgroup = demote_cgroup
+        self.on_demote = on_demote
         self.trigger_s = trigger_s
+        if single_core_trigger_s is None:
+            single_core_trigger_s = max(trigger_s, 1.25) if trigger_s >= 0.25 else trigger_s
+        self.single_core_trigger_s = single_core_trigger_s
         self.pid_burst_threshold = pid_burst_threshold
         self.mem_burst_mib = mem_burst_mib
         self.poll_s = poll_s
@@ -50,9 +48,10 @@ class ReactiveFallbackMonitor:
         with self._lock:
             self._tracked[proc.pid] = {
                 "proc": proc,
-                "start_s": time.monotonic(),
+                "first_seen_s": time.monotonic(),
                 "allow_demote": allow_demote,
                 "demoted": False,
+                "sampled": False,
                 "peak_pids": 1,
                 "peak_mem_mib": 0.0,
             }
@@ -61,10 +60,11 @@ class ReactiveFallbackMonitor:
         with self._lock:
             info = self._tracked.pop(pid, None)
         if info is None:
-            return {"demoted": False, "peak_pids": 1, "peak_mem_mib": 0.0}
+            return {"demoted": False, "sampled": False, "peak_pids": 1, "peak_mem_mib": 0.0}
         return {
             "demoted": bool(info["demoted"]),
             "peak_pids": int(info["peak_pids"]),
+            "sampled": info["sampled"],
             "peak_mem_mib": float(info["peak_mem_mib"]),
         }
 
@@ -74,9 +74,10 @@ class ReactiveFallbackMonitor:
             self._external[call_id] = {
                 "pidfile": pidfile,
                 "pgid": None,
-                "start_s": time.monotonic(),
+                "first_seen_s": None,
                 "allow_demote": allow_demote,
                 "demoted": False,
+                "sampled": False,
                 "peak_pids": 1,
                 "peak_mem_mib": 0.0,
             }
@@ -85,93 +86,56 @@ class ReactiveFallbackMonitor:
         with self._lock:
             info = self._external.pop(call_id, None)
         if info is None:
-            return {"demoted": False, "peak_pids": 1, "peak_mem_mib": 0.0}
+            return {"demoted": False, "sampled": False, "peak_pids": 1, "peak_mem_mib": 0.0}
         return {
             "demoted": bool(info["demoted"]),
             "peak_pids": int(info["peak_pids"]),
+            "sampled": info["sampled"],
             "peak_mem_mib": float(info["peak_mem_mib"]),
         }
+
+    def _should_demote(self, cpu_s: float, eff_cores: float, n_pids: int, rss_mib: float) -> bool:
+        return ((cpu_s >= self.trigger_s and eff_cores >= 1.55)
+                or cpu_s >= self.single_core_trigger_s
+                or n_pids >= self.pid_burst_threshold or rss_mib >= self.mem_burst_mib)
+
+    def _sample(self, table, key, info, pid: int, first_seen_s: float) -> None:
+        n_pids, rss_mib, cpu_s = sample_pgid_metrics(pid)
+        elapsed = time.monotonic() - first_seen_s
+        eff = cpu_s / max(0.05, elapsed)
+        with self._lock:
+            if n_pids == 0 or table.get(key) is not info:
+                return
+            info["sampled"] = True
+            info["peak_pids"] = max(info["peak_pids"], n_pids)
+            info["peak_mem_mib"] = max(info["peak_mem_mib"], rss_mib)
+            if (info["allow_demote"] and not info["demoted"]
+                    and self._should_demote(cpu_s, eff, n_pids, rss_mib)
+                    and migrate_pgid_to_cgroup(pid, self.demote_cgroup) > 0):
+                info["demoted"] = True
+                self.demotion_count += 1
+                if self.on_demote is not None:
+                    self.on_demote()
 
     def _run(self) -> None:
         while not self._stop.is_set():
             with self._lock:
-                snapshot = [(pid, info["proc"], info["start_s"], info["allow_demote"], info["demoted"]) for pid, info in self._tracked.items()]
-                ext_snap = [
-                    (cid, info["pidfile"], info["pgid"], info["start_s"], info["allow_demote"], info["demoted"])
-                    for cid, info in self._external.items()
-                ]
-
-            to_demote: list[int] = []
-            usage_updates: list[tuple[int, int, float]] = []
-            for pid, proc, _start_s, allow_demote, _already_demoted in snapshot:
-                if proc.poll() is not None:
-                    continue
-                n_pids, rss_mib, cpu_s = sample_pgid_metrics(pid)
-                if n_pids > 0:
-                    usage_updates.append((pid, n_pids, rss_mib))
-                if allow_demote and (
-                    cpu_s >= self.trigger_s
-                    or n_pids >= self.pid_burst_threshold
-                    or rss_mib >= self.mem_burst_mib
-                ):
-                    to_demote.append(pid)
-
-            ext_to_demote: list[tuple[str, int]] = []
-            ext_usage_updates: list[tuple[str, int | None, int, float]] = []
-            for cid, pidfile, pgid, _start_s, allow_demote, _already_demoted in ext_snap:
-                resolved = pgid
-                if resolved is None and pidfile.exists():
+                tracked = list(self._tracked.items())
+                external = list(self._external.items())
+            for pid, info in tracked:
+                if info["proc"].poll() is None:
+                    self._sample(self._tracked, pid, info, pid, info["first_seen_s"])
+            for cid, info in external:
+                if info["pgid"] is None:
                     try:
-                        txt = pidfile.read_text(encoding="utf-8").strip()
-                        if txt.isdigit():
-                            resolved = int(txt)
-                    except OSError:
-                        pass
-                if resolved is None:
-                    continue
-                n_pids, rss_mib, cpu_s = sample_pgid_metrics(resolved)
-                if n_pids > 0:
-                    ext_usage_updates.append((cid, resolved, n_pids, rss_mib))
-                    if allow_demote and (
-                        cpu_s >= self.trigger_s
-                        or n_pids >= self.pid_burst_threshold
-                        or rss_mib >= self.mem_burst_mib
-                    ):
-                        ext_to_demote.append((cid, resolved))
-
-            with self._lock:
-                for pid, n_pids, rss_mib in usage_updates:
-                    info = self._tracked.get(pid)
-                    if info is not None:
-                        if n_pids > info["peak_pids"]:
-                            info["peak_pids"] = n_pids
-                        if rss_mib > info["peak_mem_mib"]:
-                            info["peak_mem_mib"] = rss_mib
-                for pid in to_demote:
-                    info = self._tracked.get(pid)
-                    if info is not None and not info["demoted"]:
-                        info["demoted"] = True
-                        self.demotion_count += 1
-
-                for cid, resolved, n_pids, rss_mib in ext_usage_updates:
-                    info = self._external.get(cid)
-                    if info is not None:
-                        info["pgid"] = resolved
-                        if n_pids > info["peak_pids"]:
-                            info["peak_pids"] = n_pids
-                        if rss_mib > info["peak_mem_mib"]:
-                            info["peak_mem_mib"] = rss_mib
-                for cid, _pgid in ext_to_demote:
-                    info = self._external.get(cid)
-                    if info is not None and not info["demoted"]:
-                        info["demoted"] = True
-                        self.demotion_count += 1
-
-            for pgid in to_demote:
-                migrate_pgid_to_cgroup(pgid, self.demote_cgroup)
-            for _cid, pgid in ext_to_demote:
-                migrate_pgid_to_cgroup(pgid, self.demote_cgroup)
-
+                        with info["pidfile"].open() as handle:
+                            pid = int(handle.read())
+                            age = max(0.0, time.time() - os.fstat(handle.fileno()).st_mtime)
+                        info["first_seen_s"] = time.monotonic() - age
+                        info["pgid"] = pid
+                    except (OSError, ValueError):
+                        continue
+                self._sample(self._external, cid, info, info["pgid"], info["first_seen_s"])
             self._stop.wait(self.poll_s)
 
     def stop(self) -> None:

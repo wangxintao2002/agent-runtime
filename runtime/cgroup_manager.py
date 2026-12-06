@@ -242,6 +242,7 @@ class RuntimeCgroupDomain:
     numa_node: int
     memory_max_gib: float
     _lock: threading.Lock
+    has_cpu_weight: bool = False
 
     @property
     def qa_lane(self) -> Path:
@@ -316,6 +317,16 @@ class RuntimeCgroupDomain:
                 memory_max_gib=memory_max_gib,
                 _lock=threading.Lock(),
             )
+            if "cpu" in controllers:
+                try:
+                    for parent in (delegated, root, heavy_parent):
+                        subtree = parent / "cgroup.subtree_control"
+                        if "cpu" not in subtree.read_text().split():
+                            subtree.write_text("+cpu\n")
+                    dom.has_cpu_weight = True
+                    dom.set_lane_weights(100, 100, lc_weight=1000)
+                except OSError:
+                    dom.has_cpu_weight = False
             dom.set_heavy_cpus(ordered)
             return dom
         except BaseException:
@@ -327,6 +338,18 @@ class RuntimeCgroupDomain:
                 kill_cgroup_procs(root)
                 root.rmdir()
             raise
+
+    def set_lane_weights(self, fast_weight: int, heavy_weight: int, lc_weight: int | None = None) -> None:
+        with self._lock:
+            if self.has_cpu_weight:
+                for lane, weight in ((self.fast_lane, fast_weight), (self.heavy_parent, heavy_weight),
+                                     (self.lc_lane, lc_weight)):
+                    if weight is not None:
+                        try:
+                            (lane / "cpu.weight").write_text(f"{max(1, min(10000, int(weight)))}\n")
+                        except (PermissionError, FileNotFoundError):
+                            self.has_cpu_weight = False
+                            raise
 
     def set_heavy_cpus(self, cpus: list[int]) -> dict[str, list[int]]:
         """Atomically resize `heavy` parent and redistribute disjoint CPU slices across `heavy_slots`."""

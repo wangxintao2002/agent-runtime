@@ -86,12 +86,7 @@ def make_handler(rt: AgentOSRuntime) -> type[BaseHTTPRequestHandler]:
                 self._send_json(
                     200,
                     {
-                        "is_heavy": pred.is_heavy,
-                        "heavy_prob": round(pred.heavy_prob, 4),
-                        "scaling_class": pred.scaling_class,
-                        "signature": pred.signature,
-                        "source": pred.source,
-                        "decision_us": round(pred.decision_us, 2),
+                        **pred.to_dict(),
                         "recommended_parallelism": budget,
                         "aligned_command": aligned_cmd,
                         "aligned_env": aligned_env,

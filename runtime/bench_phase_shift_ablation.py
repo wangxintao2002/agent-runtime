@@ -115,8 +115,8 @@ class PolicyGateway(AgentOSClaudeGateway):
             t0 = time.monotonic()
             cmd = str(tool_input.get("command", ""))
             target_cg = self.rt.domain.qa_lane if sess.task_group == "qa" else self.rt.domain.heavy_shared
-            inner = f"echo $$ > {shlex.quote(str(target_cg / 'cgroup.procs'))} 2>/dev/null || true\n{cmd}"
-            wrapped = f"setsid -w bash -c {shlex.quote(inner)}"
+            wrapped, pidfile, cpufile = self.rt.prepare_external_command(
+                call_key, self._pid_dir, target_cg, cmd, None, allow_demote=False)
             with self._lock:
                 self._active_calls[call_key] = {
                     "session_id": sess.session_id, "agent_id": sess.agent_id,
@@ -125,7 +125,7 @@ class PolicyGateway(AgentOSClaudeGateway):
                     "pred_heavy": False, "scaling_class": "static", "pred_source": self.policy_id,
                     "aligned_p": None, "predict_us": 0.0, "hook_overhead_ms": (time.monotonic() - t0) * 1000.0,
                     "queue_wait_ms": 0.0, "t_arrive": t0, "t_admit": time.monotonic(),
-                    "held_tokens": 0, "macro_kind": None, "pidfile": None, "holds_fifo": False,
+                    "held_tokens": 0, "macro_kind": None, "pidfile": pidfile, "cpufile": cpufile, "holds_fifo": False,
                 }
             return {
                 "hookSpecificOutput": {
@@ -143,18 +143,12 @@ class PolicyGateway(AgentOSClaudeGateway):
             cmd = str(tool_input.get("command", ""))
             is_qa = (sess.task_group == "qa")
             target_cg = self.rt.domain.qa_lane if is_qa else self.rt.domain.fast_lane
-            pidfile: Path | None = None
-            lines = [f"echo $$ > {shlex.quote(str(target_cg / 'cgroup.procs'))} 2>/dev/null || true"]
-            if not is_qa:
-                safe_cid = "".join(c if c.isalnum() or c in "_-" else "_" for c in call_key)[:56]
-                pidfile = self._pid_dir / f"{safe_cid}.pid"
-                lines.append(f"echo $$ > {shlex.quote(str(pidfile))}")
-                self.rt.reactive.register_external_pidfile(call_key, pidfile, allow_demote=True)
-                self.rt.macro.enter_light()
-            else:
+            wrapped, pidfile, cpufile = self.rt.prepare_external_command(
+                call_key, self._pid_dir, target_cg, cmd, None, allow_demote=not is_qa)
+            if is_qa:
                 self.rt.macro.enter_qa()
-            lines.append(cmd)
-            wrapped = f"setsid -w bash -c {shlex.quote(chr(10).join(lines))}"
+            else:
+                self.rt.macro.enter_light()
             with self._lock:
                 self._active_calls[call_key] = {
                     "session_id": sess.session_id, "agent_id": sess.agent_id,
@@ -164,7 +158,7 @@ class PolicyGateway(AgentOSClaudeGateway):
                     "aligned_p": None, "predict_us": 0.0, "hook_overhead_ms": (time.monotonic() - t0) * 1000.0,
                     "queue_wait_ms": 0.0, "t_arrive": t0, "t_admit": time.monotonic(),
                     "held_tokens": 0, "macro_kind": "qa" if is_qa else "light", "pidfile": pidfile,
-                    "holds_fifo": False,
+                    "cpufile": cpufile, "holds_fifo": False,
                 }
             return {
                 "hookSpecificOutput": {
