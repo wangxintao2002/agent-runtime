@@ -369,10 +369,10 @@ class AgentOSClaudeGateway:
                 t_after_pred = time.monotonic()
                 lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.rt.acquire_lane(
                     req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s,
-                    est_cores=pred.pred_eff_cores, tier=pred.tier)
+                    est_cores=pred.pred_eff_cores, tier=pred.tier, est_mem_mib=pred.pred_mem_mib)
                 t_admit = time.monotonic()
                 queue_wait_ms = (t_admit - t_after_pred) * 1000.0
-                core_demand = float(held_tokens or 1)
+                core_demand = min(float(held_tokens), max(1.0, float(pred.pred_eff_cores))) if held_tokens > 0 else 1.0
                 if lane_name == "interactive":
                     self.rt.macro.enter_lc()
                     macro_kind = "lc"
@@ -462,7 +462,11 @@ class AgentOSClaudeGateway:
         elif mk == "heavy":
             self.rt.macro.exit_heavy(st["core_demand"])
 
-        self.rt.release_lane(int(st.get("held_tokens", 0)))
+        held_tokens = int(st.get("held_tokens", 0))
+        self.rt.release_lane(
+            held_tokens,
+            reserved_mem_mib=st["pred"].pred_mem_mib if (held_tokens > 0 and st["pred"] is not None) else 0.0,
+        )
 
         if st["pred"] is not None and self.rt.enable_online_calibration and (cmd_wall_s is not None or real_cpu_s is not None or mon["sampled"]):
             self.rt.predictor.observe_completion(

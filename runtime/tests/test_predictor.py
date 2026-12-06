@@ -207,6 +207,36 @@ class TestPreExecPredictor(unittest.TestCase):
             self.assertAlmostEqual(after, target, places=5)
         self.assertEqual(max(model.g.values()), 6.)
 
+    def test_repeated_misses_relax_precision_after_tenfold_shift(self) -> None:
+        feats = {"phase": 1.}
+        for target in (10., 0.1):
+            with self.subTest(target=target):
+                model = _OnlineLogRidge()
+                for _ in range(10):
+                    model.update(1., feats, 1.)
+                precision = model.g["phase"]
+                model.update(1., feats, target)
+                first, _ = model.predict(1., feats)
+                self.assertEqual(model.g["phase"], precision)
+                self.assertLess(abs(math.log(first)), math.log(2.))
+                model.update(1., feats, target)
+                self.assertLess(model.g["phase"], precision)
+                for _ in range(6):
+                    model.update(1., feats, target)
+                estimate, _ = model.predict(1., feats)
+                self.assertLess(abs(math.log(estimate / target)), math.log(1.25))
+
+    def test_low_weight_outlier_does_not_confirm_drift(self) -> None:
+        model = _OnlineLogRidge()
+        feats = {"phase": 1.}
+        for _ in range(10):
+            model.update(1., feats, 1.)
+        model.update(1., feats, 10., weight=0.1)
+        self.assertEqual(model.last_err["phase"], 0.)
+        self.assertAlmostEqual(model.g["phase"], model.g_max * model.forgetting + 0.1 / model.obs_var)
+        model.update(1., feats, 10.)
+        self.assertEqual(model.g["phase"], model.g_max)
+
     def test_one_incremental_observation_does_not_train_cold_build(self) -> None:
         for cmd in ("ninja", "cargo test --workspace"):
             with self.subTest(cmd=cmd), tempfile.TemporaryDirectory() as d:

@@ -331,11 +331,11 @@ class LiveAgentOSServer:
             pred = self.rt.predictor.predict(req)
             lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.rt.acquire_lane(
                 req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s,
-                est_cores=pred.pred_eff_cores, tier=pred.tier,
+                est_cores=pred.pred_eff_cores, tier=pred.tier, est_mem_mib=pred.pred_mem_mib,
             )
             t_admit = time.monotonic()
 
-            core_demand = float(held_tokens or 1)
+            core_demand = min(float(held_tokens), max(1.0, float(pred.pred_eff_cores))) if held_tokens > 0 else 1.0
             macro_kind: str | None = None
             if lane_name == "interactive":
                 self.rt.macro.enter_lc()
@@ -398,7 +398,8 @@ class LiveAgentOSServer:
             self.rt.macro.exit_light(latency_s=exec_s)
         elif mk == "heavy":
             self.rt.macro.exit_heavy(st["core_demand"])
-        self.rt.release_lane(int(st["held_tokens"]))
+        held_tokens = int(st["held_tokens"])
+        self.rt.release_lane(held_tokens, reserved_mem_mib=st["pred"].pred_mem_mib if held_tokens > 0 else 0.0)
         if self.rt.enable_online_calibration and (cmd_wall_s is not None or real_cpu_s is not None or mon["sampled"]):
             self.rt.predictor.observe_completion(
                 st["req"], st["pred"], wall_s=cmd_wall_s,

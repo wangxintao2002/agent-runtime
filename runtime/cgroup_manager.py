@@ -429,8 +429,17 @@ class TelemetryCollector:
         self.peak_mem_mib = 0.0
         self.peak_pids = 0
         self.peak_active_cores_250ms = 0.0
+        self.live_active_cores: float = 0.0
+        self.live_cpu_psi_ratio: float = 0.0
         self.affinity_escapes: list[dict[str, Any]] = []
         self._mem_max_mib = max(1.0, float(domain.memory_max_gib) * 1024.0)
+
+    def live_cpu_pressure(self) -> tuple[float, float]:
+        return self.live_active_cores, self.live_cpu_psi_ratio
+
+    @property
+    def mem_max_mib(self) -> float:
+        return self._mem_max_mib
 
     def live_mem_ratio(self, fresh: bool = False) -> float:
         """Instantaneous memory utilization ratio (`memory.current / memory.max`)."""
@@ -457,6 +466,8 @@ class TelemetryCollector:
         self.peak_mem_mib = self.current_mem_mib
         self.peak_pids = self._before_root["pids_current"]
         self.peak_active_cores_250ms = 0.0
+        self.live_active_cores = 0.0
+        self.live_cpu_psi_ratio = 0.0
         self.affinity_escapes = []
 
     def _run(self) -> None:
@@ -465,8 +476,8 @@ class TelemetryCollector:
         mem_fp = self.domain.root / "memory.current"
         pids_fp = self.domain.root / "pids.current"
         cstat_fp = self.domain.root / "cpu.stat"
-        prev_usec = self._before_root["cpu_stat"]["usage_usec"]
-        prev_t = self._start_s
+        psi_fp = self.domain.root / "cpu.pressure"
+        baseline = None
         while not self._stop.is_set():
             try:
                 m = int(mem_fp.read_text(encoding="utf-8").strip()) / (1024.0 * 1024.0)
@@ -479,16 +490,35 @@ class TelemetryCollector:
             except OSError:
                 pass
             if tick % 5 == 0:
+                if baseline is not self._before_root:
+                    baseline = self._before_root
+                    prev_usec = baseline.get("cpu_stat", {}).get("usage_usec")
+                    prev_psi = baseline.get("cpu_pressure", {}).get("some", {}).get("total_usec")
+                    prev_t = prev_psi_t = self._start_s
+                    first_cores = first_psi = True
+                now_t = time.monotonic()
                 try:
-                    now_t = time.monotonic()
                     cur_usec = read_kv_int(cstat_fp)["usage_usec"]
-                    dt = max(1e-3, now_t - prev_t)
-                    cores = max(0.0, (cur_usec - prev_usec) / 1e6 / dt)
-                    if cores > self.peak_active_cores_250ms:
-                        self.peak_active_cores_250ms = cores
+                    if prev_usec is not None:
+                        dt = max(1e-3, now_t - prev_t)
+                        cores = max(0.0, (cur_usec - prev_usec) / 1e6 / dt)
+                        self.peak_active_cores_250ms = max(self.peak_active_cores_250ms, cores)
+                        self.live_active_cores = cores if first_cores else 0.5 * (self.live_active_cores + cores)
+                        first_cores = False
                     prev_usec = cur_usec
                     prev_t = now_t
-                except OSError:
+                except (OSError, KeyError):
+                    pass
+                try:
+                    cur_psi = read_psi(psi_fp)["some"]["total_usec"]
+                    if prev_psi is not None:
+                        dt = max(1e-3, now_t - prev_psi_t)
+                        ratio = max(0.0, min(1.0, (cur_psi - prev_psi) / 1e6 / dt))
+                        self.live_cpu_psi_ratio = ratio if first_psi else 0.5 * (self.live_cpu_psi_ratio + ratio)
+                        first_psi = False
+                    prev_psi = cur_psi
+                    prev_psi_t = now_t
+                except (OSError, KeyError):
                     pass
             if tick % 10 == 0:
                 esc = self.domain.verify_no_escapes()

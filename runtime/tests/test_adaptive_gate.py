@@ -3,15 +3,62 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from runtime.cgroup_manager import TelemetryCollector
 from runtime.macro_controller import MacroBudgetController
 from runtime.reactive_fallback import ReactiveFallbackMonitor
 from runtime.scheduler import AdaptiveParallelGate, default_heavy_slots, memory_backpressure_scale
+
+
+class TestWindowedTelemetry(unittest.TestCase):
+    def test_cpu_window_ema_and_missing_pressure_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("runtime.cgroup_manager.time.monotonic") as clock:
+            root = Path(tmp)
+            telemetry = TelemetryCollector(Mock(root=root, memory_max_gib=1., verify_no_escapes=list))
+            baseline = dict(cpu_stat={"usage_usec": 0}, cpu_pressure={"some": {"total_usec": 0}},
+                            memory_current=0, pids_current=0)
+            (root / "memory.current").write_text("0")
+            (root / "pids.current").write_text("0")
+            cpu, psi = root / "cpu.stat", root / "cpu.pressure"
+            cpu.write_text("usage_usec 500000")
+            psi.write_text("some avg10=0 total=100000")
+            clock.return_value = 0.
+            with patch("runtime.cgroup_manager.snapshot_group", return_value=baseline), \
+                 patch("runtime.cgroup_manager.read_host_diskstats", return_value={}):
+                telemetry.reset_baseline()
+                self.assertEqual(telemetry.mem_max_mib, 1024.)
+                clock.return_value = 0.25
+                ticks = 0
+                samples = []
+
+                def advance_tick(timeout):
+                    nonlocal ticks
+                    if ticks % 5 == 0:
+                        samples.append(telemetry.live_cpu_pressure())
+                    ticks += 1
+                    clock.return_value = 0.25 + ticks * telemetry.interval_s
+                    if ticks == 5:
+                        cpu.write_text("usage_usec 1500000")
+                        psi.write_text("some avg10=0 total=400000")
+                    elif ticks == 10:
+                        psi.unlink()
+                    elif ticks == 15:
+                        psi.write_text("some avg10=0 total=500000")
+                    elif ticks == 16:
+                        telemetry._stop.set()
+
+                with patch.object(telemetry._stop, "wait", side_effect=advance_tick):
+                    telemetry._run()
+                self.assertEqual(samples[:3], [(2., 0.4), (3., 0.7), (1.5, 0.7)])
+                self.assertAlmostEqual(samples[3][1], 0.45)
+                telemetry.reset_baseline()
+                self.assertEqual(telemetry.live_cpu_pressure(), (0., 0.))
 
 
 class TestAdaptiveParallelGate(unittest.TestCase):
@@ -175,13 +222,92 @@ class TestAdaptiveParallelGate(unittest.TestCase):
     def test_aging_sjf_prevents_starvation_of_long_build(self) -> None:
         gate = AdaptiveParallelGate(max_slots=4, total_cpus=16, enable_memory_backpressure=True, aging_rate=1.0)
         now = time.monotonic()
-        # Simulate a 10s build that has already waited 9.5s (score = 0.5) vs a fresh 1.5s tool (score = 1.5)
+        # A 10s build waiting 9.5s scores 0.88, ahead of a fresh 1.5s tool.
         with gate._cond:
             gate._waiters[1] = (now - 9.5, 10.0)
             gate._waiters[2] = (now, 1.5)
             self.assertTrue(gate._is_best_waiter_locked(1, now))
             self.assertFalse(gate._is_best_waiter_locked(2, now))
             gate._waiters.clear()
+
+    def test_convex_aging_crosses_short_job_score(self) -> None:
+        gate = AdaptiveParallelGate(4, 16)
+        for age, winner in [(2.0, 2), (5.5, 1)]:
+            with self.subTest(age=age), gate._cond:
+                gate._waiters = {1: (10.0 - age, 3.0), 2: (10.0, 0.7)}
+                self.assertTrue(gate._is_best_waiter_locked(winner, 10.0))
+
+    def test_session_accumulates_wait_across_admissions(self) -> None:
+        gate = AdaptiveParallelGate(4, 16)
+        with patch("runtime.scheduler.time.monotonic", side_effect=[10., 12., 13., 16.]):
+            for _ in range(2):
+                gate.release(gate.acquire("returning", lambda: 16, lambda: 0.2))
+        self.assertEqual(gate._agent_qwait["returning"], (5., 16.))
+
+        # The newcomer has an earlier ticket and a one-second head start.
+        with gate._cond:
+            gate._waiters[gate._next_ticket] = (19., 2., 0.)
+            gate._next_ticket += 1
+        with patch("runtime.scheduler.time.monotonic", return_value=20.), \
+             patch.object(gate._cond, "wait", side_effect=AssertionError("returning agent lost priority")):
+            gate.release(gate.acquire("returning", lambda: 16, lambda: 0.2))
+
+    def test_psi_scales_slots_once_per_window_and_clamps_under_memory_pressure(self) -> None:
+        gate = AdaptiveParallelGate(4, 16)
+        pressure = Mock(return_value=(4., 0.1))
+        with patch("runtime.scheduler.time.monotonic") as clock:
+            def admit(now, mem_ratio):
+                clock.return_value = now
+                p = gate.acquire("a", lambda: 16, lambda: mem_ratio, cpu_pressure_fn=pressure)
+                gate.release(p)
+                return gate._effective_limits(16, mem_ratio)[1]
+
+            base_cap = gate._effective_limits(16, 0.2)[1]
+            expanded = admit(1., 0.2)
+            self.assertGreater(expanded, base_cap)
+            self.assertEqual(admit(1.1, 0.2), expanded)
+            pressure.assert_called_once()
+            pressure.return_value = (16., 0.8)
+            self.assertLess(admit(1.25, 0.2), expanded)
+            pressure.return_value = (4., 0.1)
+            admit(1.5, 0.2)
+            self.assertGreater(gate.snapshot()["psi_scale"], 1.)
+            admit(1.51, 0.7)
+            self.assertEqual(gate.snapshot()["psi_scale"], 1.)
+
+    def test_projected_memory_caps_workers_blocks_peer_and_allows_solo_progress(self) -> None:
+        gate = AdaptiveParallelGate(8, 16)
+
+        def acquire(agent, estimate):
+            return gate.acquire(agent, lambda: 16, lambda: 0.70, est_cores=8.,
+                                est_mem_mib=estimate, mem_max_mib=1000.)
+
+        first = acquire("first", 140.)
+        self.assertEqual(first, 2)  # 180 MiB headroom fits two 64 MiB workers.
+        self.assertEqual(gate.snapshot()["reserved_mem_mib"], 140.)
+
+        def release_first(timeout):
+            self.assertEqual(gate.snapshot()["predictive_mem_blocks"], 1)
+            self.assertEqual(gate.snapshot()["active_parallel"], 1)
+            gate.release(first, reserved_mem_mib=140.)
+
+        # Projected usage is 97% with the first job, and still 90% when alone.
+        with patch.object(gate._cond, "wait", side_effect=release_first) as wait:
+            second = acquire("second", 200.)
+        wait.assert_called_once()
+        self.assertEqual(gate.snapshot()["reserved_mem_mib"], 200.)
+        gate.release(second)
+        self.assertEqual(gate.snapshot()["reserved_mem_mib"], 0.)
+
+    def test_memory_release_preserves_other_active_reservations(self) -> None:
+        gate = AdaptiveParallelGate(8, 16)
+        first, second = [gate.acquire(name, lambda: 16, lambda: 0.2, est_mem_mib=size, mem_max_mib=1000.)
+                         for name, size in [("first", 100.), ("second", 150.)]]
+        self.assertEqual(gate.snapshot()["reserved_mem_mib"], 250.)
+        gate.release(first, 100.)
+        self.assertEqual(gate.snapshot()["reserved_mem_mib"], 150.)
+        gate.release(second, 150.)
+        self.assertEqual(gate.snapshot()["reserved_mem_mib"], 0.)
 
     def test_abundant_ram_widened_bounded_processor_sharing(self) -> None:
         gate = AdaptiveParallelGate(max_slots=8, total_cpus=16, enable_memory_backpressure=True)

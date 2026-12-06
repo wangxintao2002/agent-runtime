@@ -88,11 +88,16 @@ class AdaptiveParallelGate:
         self._active = 0
         self._waiting = 0
         self._allocated_tokens = 0
-        self._waiters: dict[int, tuple[float, float]] = {}  # ticket -> (enqueue_ts, est_exec_s)
+        self._reserved_mem_mib: float = 0.0
+        self._psi_scale: float = 1.0
+        self._last_psi_update_s: float = 0.0
+        self._agent_qwait: dict[str, tuple[float, float]] = {}  # cumulative queue wait and last admission
+        self._waiters: dict[int, tuple[float, float] | tuple[float, float, float]] = {}
         self._next_ticket = 0
         self._recent_agents: dict[str, float] = {}  # agent_id -> last heavy timestamp
         self._llm_waiting: set[str] = set()
         self.backpressure_events = 0
+        self.predictive_mem_blocks: int = 0
         self.admitted_count = 0
         self.last_allocated_p = self.total_cpus
 
@@ -113,6 +118,23 @@ class AdaptiveParallelGate:
         # Count distinct non-LLM-waiting recent heavy agents
         return max(1, sum(1 for aid in self._recent_agents if aid not in self._llm_waiting))
 
+    def _update_psi_scale_locked(
+        self, now: float, m_scale: float, cpu_pressure_fn: Callable[[], tuple[float, float]] | None,
+    ) -> None:
+        if m_scale < 1.0:
+            self._psi_scale = min(1.0, self._psi_scale)
+            return
+        if cpu_pressure_fn is None or now - self._last_psi_update_s < 0.25:
+            return
+        self._last_psi_update_s = now
+        active_cores, cpu_psi = cpu_pressure_fn()
+        if cpu_psi < 0.25 and active_cores < 0.92 * self.total_cpus and self._waiting > 0:
+            self._psi_scale = min(1.25, self._psi_scale + 0.08)
+        elif cpu_psi > 0.70:
+            self._psi_scale = max(0.75, self._psi_scale * 0.92)
+        elif cpu_psi <= 0.55 and self._psi_scale < 1.0 and self._waiting > 0:
+            self._psi_scale = min(1.0, self._psi_scale + 0.03)
+
     def _effective_limits(self, heavy_budget_cores: int, mem_ratio: float) -> tuple[int, int, float]:
         budget = max(1, int(heavy_budget_cores))
         m_scale = memory_backpressure_scale(mem_ratio) if self.enable_memory_backpressure else 1.0
@@ -120,9 +142,8 @@ class AdaptiveParallelGate:
         # Under memory pressure both the worker budget and slot count shrink.
         two_core_cap = max(1, eff_tokens // 2)
         if m_scale >= 0.99:
-            # Abundant RAM (< 65%): core-saturating bounded concurrency (~70% of heavy budget, >= max_slots)
-            # paired with Aging-SJF keeps all heavy cores utilized without thrashing light clean-core bursts.
-            k_cap = max(self.max_slots, int(round(budget * 0.70)))
+            base_k = max(self.max_slots, int(round(budget * 0.70)))
+            k_cap = max(self.max_slots, min(budget, int(round(base_k * self._psi_scale))))
         elif m_scale >= 0.70:
             k_cap = max(1, min(self.max_slots, two_core_cap, int(round(self.max_slots * 0.75))))
         elif m_scale >= 0.40:
@@ -134,17 +155,16 @@ class AdaptiveParallelGate:
         return eff_tokens, k_cap, m_scale
 
     def _is_best_waiter_locked(self, ticket: int, now: float) -> bool:
-        """Aging-SJF head selection: lower `est_exec_s - aging_rate * wait_s` (tie-broken by ticket) wins.
-
-        Properties:
-          - Equal `est_exec_s` -> reduces identically to strict FIFO (zero lock-barging).
-          - Shorter jobs jump ahead of long builds (eliminates M/G/K head-of-line blocking).
-          - Linear aging guarantees bounded wait and strictly zero starvation for long builds.
-        """
+        """Prefer short jobs, crediting current and bounded prior session wait. Tickets break ties."""
         best_key: tuple[float, int] | None = None
         best_ticket = -1
-        for tk, (enq_s, est_s) in self._waiters.items():
-            score = est_s - self.aging_rate * max(0.0, now - enq_s)
+        for tk, waiter in self._waiters.items():
+            enq_s, est_s = waiter[:2]
+            prior_qwait_s = waiter[2] if len(waiter) == 3 else 0.0
+            wait_s = max(0.0, now - enq_s)
+            w_eff = wait_s + 0.35 * min(12.0, max(0.0, prior_qwait_s))
+            credit = self.aging_rate * (0.20 * w_eff + 0.08 * w_eff * w_eff)
+            score = est_s - credit
             key = (score, tk)
             if best_key is None or key < best_key:
                 best_key = key
@@ -159,28 +179,51 @@ class AdaptiveParallelGate:
         est_exec_s: float = 2.0,
         est_cores: float = 2.0,
         tier: str = "heavy_parallel",
+        *,
+        est_mem_mib: float = 0.0,
+        mem_max_mib: float = 0.0,
+        cpu_pressure_fn: Callable[[], tuple[float, float]] | None = None,
     ) -> int:
         """Wait in Aging-SJF order until memory & slot budget allow admission; return aligned `p`."""
         clamped_est = max(0.0, float(est_exec_s))
+        has_mem_estimate = self.enable_memory_backpressure and mem_max_mib > 0.0 and est_mem_mib > 0.0
         with self._cond:
             ticket = self._next_ticket
             self._next_ticket += 1
-            self._waiters[ticket] = (time.monotonic(), clamped_est)
+            enq_s = time.monotonic()
+            if len(self._agent_qwait) > 256:
+                self._agent_qwait = {aid: entry for aid, entry in self._agent_qwait.items()
+                                     if entry[1] >= enq_s - 600.0}
+            prior_qwait_s, _ = self._agent_qwait.get(agent_id, (0.0, enq_s))
+            self._waiters[ticket] = (enq_s, clamped_est, prior_qwait_s)
             self._waiting += 1
             noted_bp = False
+            noted_pred_bp = False
             try:
                 while True:
                     heavy_budget = max(1, int(budget_fn()))
                     mem_ratio = float(mem_ratio_fn())
-                    eff_tokens, k_cap, m_scale = self._effective_limits(heavy_budget, mem_ratio)
-
-                    if m_scale < 1.0 and not noted_bp:
+                    now = time.monotonic()
+                    cur_mib = mem_ratio * mem_max_mib
+                    projected_ratio = mem_ratio
+                    if has_mem_estimate and (mem_ratio >= 0.45 or est_mem_mib / mem_max_mib >= 0.15):
+                        projected_ratio = min(1.0, (cur_mib + 0.5 * self._reserved_mem_mib + est_mem_mib) / mem_max_mib)
+                    eff_mem_ratio = max(mem_ratio, projected_ratio)
+                    prelim_m_scale = memory_backpressure_scale(eff_mem_ratio) if self.enable_memory_backpressure else 1.0
+                    self._update_psi_scale_locked(now, prelim_m_scale, cpu_pressure_fn)
+                    eff_tokens, k_cap, m_scale = self._effective_limits(heavy_budget, eff_mem_ratio)
+                    predictive_mem_block = has_mem_estimate and self._active >= 1 and projected_ratio >= 0.90
+                    if (m_scale < 1.0 or predictive_mem_block) and not noted_bp:
                         self.backpressure_events += 1
                         noted_bp = True
+                    if predictive_mem_block and not noted_pred_bp:
+                        self.predictive_mem_blocks += 1
+                        noted_pred_bp = True
 
-                    now = time.monotonic()
                     is_best = self._is_best_waiter_locked(ticket, now)
-                    mem_blocked = (m_scale < 1.0 and self._active >= 1 and self._allocated_tokens >= eff_tokens)
+                    mem_blocked = predictive_mem_block or (
+                        m_scale < 1.0 and self._active >= 1 and self._allocated_tokens >= eff_tokens
+                    )
                     if is_best and self._active < k_cap and not mem_blocked:
                         # `self._waiting` already includes self; count live active+waiting and recent local peers
                         peers = max(
@@ -193,6 +236,10 @@ class AdaptiveParallelGate:
                         if m_scale < 1.0:
                             rem = max(1, eff_tokens - self._allocated_tokens)
                             fair_p = max(1, min(rem, eff_tokens // peers, max(1, round(est_cores))))
+                            if has_mem_estimate:
+                                per_worker_mib = max(64.0, est_mem_mib / max(1.0, est_cores))
+                                headroom_mib = max(per_worker_mib, 0.88 * mem_max_mib - cur_mib - 0.5 * self._reserved_mem_mib)
+                                fair_p = min(fair_p, max(1, int(headroom_mib // per_worker_mib)))
                         else:
                             p_div = min(peers, max(1, eff_tokens // 2))
                             fair_p = max(1, eff_tokens // p_div)
@@ -201,6 +248,9 @@ class AdaptiveParallelGate:
 
                         self._active += 1
                         self._allocated_tokens += fair_p
+                        self._reserved_mem_mib += max(0.0, float(est_mem_mib))
+                        qwait_s = max(0.0, now - enq_s)
+                        self._agent_qwait[agent_id] = (min(30.0, prior_qwait_s + qwait_s), now)
                         self.admitted_count += 1
                         self.last_allocated_p = fair_p
                         return fair_p
@@ -213,10 +263,14 @@ class AdaptiveParallelGate:
                 # Wake next highest-priority waiter immediately after admission
                 self._cond.notify_all()
 
-    def release(self, allocated_p: int) -> None:
+    def release(self, allocated_p: int, reserved_mem_mib: float = 0.0) -> None:
         with self._cond:
             self._active = max(0, self._active - 1)
             self._allocated_tokens = max(0, self._allocated_tokens - max(0, int(allocated_p)))
+            if self._active == 0:
+                self._reserved_mem_mib = 0.0
+            else:
+                self._reserved_mem_mib = max(0.0, self._reserved_mem_mib - max(0.0, float(reserved_mem_mib)))
             self._cond.notify_all()
 
     def snapshot(self) -> dict[str, Any]:
@@ -228,6 +282,9 @@ class AdaptiveParallelGate:
                 "allocated_tokens": self._allocated_tokens,
                 "admitted_count": self.admitted_count,
                 "backpressure_events": self.backpressure_events,
+                "psi_scale": round(self._psi_scale, 3),
+                "reserved_mem_mib": round(self._reserved_mem_mib, 1),
+                "predictive_mem_blocks": self.predictive_mem_blocks,
                 "last_allocated_p": self.last_allocated_p,
             }
 
@@ -319,11 +376,11 @@ class AgentOSRuntime:
 
     def acquire_lane(
         self, req: ToolRequest, pred_heavy: bool, scaling_class: str, est_exec_s: float = 2.0,
-        est_cores: float = 2.0, tier: str | None = None,
+        est_cores: float = 2.0, tier: str | None = None, est_mem_mib: float = 0.0,
     ) -> tuple[str, Path, int | None, int, bool]:
         """Select lane, apply adaptive concurrency/memory admission, return:
         `(lane_name, target_cgroup, aligned_p, held_tokens, allow_reactive_demote)`.
-        `held_tokens > 0` means caller MUST invoke `release_lane(held_tokens)` on completion.
+        Release positive token allocations with the same memory estimate on completion.
         """
         if not self.enable_prediction:
             return "fast", self.domain.fast_lane, None, 0, False
@@ -341,6 +398,8 @@ class AgentOSRuntime:
                 mem_ratio_fn=lambda: self.telemetry.live_mem_ratio(fresh=True),
                 est_exec_s=est_exec_s,
                 est_cores=est_cores, tier=tier or "heavy_parallel",
+                est_mem_mib=est_mem_mib, mem_max_mib=self.telemetry.mem_max_mib,
+                cpu_pressure_fn=self.telemetry.live_cpu_pressure,
             )
             aligned_p = p_tokens if self.enable_alignment else None
             return "heavy_parallel", self.domain.heavy_shared, aligned_p, p_tokens, False
@@ -349,9 +408,9 @@ class AgentOSRuntime:
         aligned_p = 1 if self.enable_alignment else None
         return "heavy_shared", self.domain.heavy_shared, aligned_p, 0, False
 
-    def release_lane(self, held_tokens: int) -> None:
+    def release_lane(self, held_tokens: int, reserved_mem_mib: float = 0.0) -> None:
         if held_tokens > 0:
-            self.parallel_gate.release(held_tokens)
+            self.parallel_gate.release(held_tokens, reserved_mem_mib)
 
     def cpu_stall_usec(self) -> int | None:
         """Cumulative wall microseconds with runnable work waiting for CPU in this domain."""
@@ -407,11 +466,11 @@ class AgentOSRuntime:
 
         lane_name, target_cg, aligned_p, held_tokens, allow_demote = self.acquire_lane(
             req, pred.is_heavy, pred.scaling_class, est_exec_s=pred.estimated_exec_s,
-            est_cores=pred.pred_eff_cores, tier=pred.tier,
+            est_cores=pred.pred_eff_cores, tier=pred.tier, est_mem_mib=pred.pred_mem_mib,
         )
         t_admit = time.monotonic()
 
-        core_demand = float(held_tokens or 1)
+        core_demand = min(float(held_tokens), max(1.0, float(pred.pred_eff_cores))) if held_tokens > 0 else 1.0
         # Notify macro controller of live group activity
         if lane_name == "interactive":
             self.macro.enter_lc()
@@ -482,7 +541,7 @@ class AgentOSRuntime:
                 self.macro.exit_light(latency_s=exec_s)
             else:
                 self.macro.exit_heavy(core_demand)
-            self.release_lane(held_tokens)
+            self.release_lane(held_tokens, reserved_mem_mib=pred.pred_mem_mib if held_tokens > 0 else 0.0)
 
         if self.enable_online_calibration and (cmd_wall_s is not None or real_cpu_s is not None or mon_info["sampled"]):
             self.predictor.observe_completion(

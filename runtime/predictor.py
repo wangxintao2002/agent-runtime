@@ -278,12 +278,15 @@ class _OnlineLogRidge:
     """Diagonal Bayesian regression of a log residual around a structural prior."""
 
     def __init__(self, lam: float = 1.0, obs_var: float = 0.5, g_max: float = 6.0,
-                 lo: float = 0.01, hi: float = 120.0):
+                 lo: float = 0.01, hi: float = 120.0, forgetting: float = 0.96, drift_err_thresh: float = 1.35):
         self.lam, self.obs_var, self.g_max = lam, obs_var, g_max
         self.lo, self.hi = lo, hi
         self.log_lo, self.log_hi = math.log(lo), math.log(hi)
         self.w: dict[str, float] = {}
         self.g: dict[str, float] = {}
+        self.forgetting = forgetting
+        self.drift_err_thresh = drift_err_thresh
+        self.last_err: dict[str, float] = {}
 
     def _log_prediction(self, prior_val: float, feats: dict[str, float]) -> float:
         y = math.log(max(self.lo, min(self.hi, prior_val)))
@@ -296,13 +299,23 @@ class _OnlineLogRidge:
 
     def update(self, prior_val: float, feats: dict[str, float], obs_val: float, weight: float = 1.0) -> None:
         obs = math.log(max(self.lo, min(self.hi, obs_val)))
-        err = max(-5.0, min(3.5, obs - self._log_prediction(prior_val, feats)))
+        raw_err = obs - self._log_prediction(prior_val, feats)
+        err = max(-5.0, min(3.5, raw_err))
         r = self.obs_var / max(0.05, weight)
-        denom = r + sum(v * v / (self.lam + self.g.get(k, 0.0)) for k, v in feats.items())
+        eff_g = {}
+        for k in feats:
+            g_eff = self.g.get(k, 0.0) * self.forgetting
+            if weight >= 0.5 and abs(raw_err) >= self.drift_err_thresh and g_eff > 1.5:
+                prev_e = self.last_err.get(k, 0.0)
+                if prev_e * raw_err > 0.0 and abs(prev_e) >= self.drift_err_thresh * 0.75:
+                    g_eff *= 0.35
+            eff_g[k] = g_eff
+        denom = r + sum(v * v / (self.lam + eff_g[k]) for k, v in feats.items())
         for k, v in feats.items():
-            old_g = self.g.get(k, 0.0)
-            self.w[k] = self.w.get(k, 0.0) + v * err / ((self.lam + old_g) * denom)
-            self.g[k] = min(self.g_max, old_g + v * v / r)
+            self.w[k] = self.w.get(k, 0.0) + v * err / ((self.lam + eff_g[k]) * denom)
+            self.g[k] = min(self.g_max, eff_g[k] + v * v / r)
+            if weight >= 0.5:
+                self.last_err[k] = raw_err
 
 
 @dataclass
