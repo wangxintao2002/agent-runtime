@@ -445,17 +445,25 @@ class RuntimeCgroupDomain:
         return escapes
 
     def close(self) -> None:
+        def _remove(g: Path) -> None:
+            if not g.exists():
+                return
+            for _ in range(40):
+                kill_cgroup_procs(g)
+                try:
+                    g.rmdir()
+                    return
+                except FileNotFoundError:
+                    return
+                except OSError:
+                    time.sleep(0.05)
+            g.rmdir()
+
         for g in list(self.heavy_slots.values()):
-            if g.exists():
-                kill_cgroup_procs(g)
-                g.rmdir()
+            _remove(g)
         for g in (self.heavy_shared, self.heavy_parent, self.fast_lane, self.qa_lane):
-            if g.exists():
-                kill_cgroup_procs(g)
-                g.rmdir()
-        if self.root.exists():
-            kill_cgroup_procs(self.root)
-            self.root.rmdir()
+            _remove(g)
+        _remove(self.root)
 
 
 class TelemetryCollector:

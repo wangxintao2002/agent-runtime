@@ -19,7 +19,7 @@ from runtime.claude_gateway import SessionSpec
 from runtime.eval_predictor_online import evaluate
 from runtime.scheduler import AgentOSRuntime
 from runtime.models import ToolRequest, command_metrics_script, parse_cmd_metrics_file
-from runtime.predictor import PreExecPredictor, _OnlineLogRidge, _estimate_input_bytes_log
+from runtime.predictor import PreExecPredictor, _OnlineLogRidge, extract_command_signature, _estimate_input_bytes_log
 
 
 def _req(cmd: str, tool: str = "Bash", agent: str = "a1", group: str = "code") -> ToolRequest:
@@ -410,6 +410,47 @@ class TestPreExecPredictor(unittest.TestCase):
                 self.assertEqual(rt.macro.snapshot()["qa_active"], 0)
             finally:
                 rt.reactive.stop()
+
+    def test_interpreter_subcommands_stay_decoupled_from_fast_oneliners(self) -> None:
+        self.assertEqual(extract_command_signature("Bash", "python3 -m unittest test_solver.py")[1], "python3:m:unittest")
+        self.assertEqual(extract_command_signature("Bash", "python3 -u -m pytest tests/")[1], "python3:m:pytest")
+        self.assertEqual(extract_command_signature("Bash", "python3 -c 'import sqlite3; print(1)'")[1], "python3:-c")
+        self.assertEqual(extract_command_signature("Bash", "python3 - <<'PY'\nprint(1)\nPY")[1], "python3:stdin")
+        self.assertEqual(extract_command_signature("Bash", "node --test tests/a.test.mjs")[1], "node:--test")
+        self.assertEqual(extract_command_signature("Bash", "zstd -T0 -d -f shard_0.zst")[1], "zstd")
+
+        pred = PreExecPredictor(inspect_files=False)
+        for i in range(20):
+            r = ToolRequest(f"c{i}", f"etl_{i}", "auto", "Bash", "python3 -c 'import sqlite3; print(1)'", Path("/tmp"))
+            d = pred.predict(r)
+            pred.observe_completion(r, d, wall_s=0.04, cpu_s=0.04, peak_pids=1, peak_mem_mib=18.0, demoted=False)
+
+        # Fast python3:-c should graduate to light without poisoning python3:m:unittest!
+        d_inline = pred.predict(ToolRequest("c20", "etl_20", "auto", "Bash", "python3 -c 'import sqlite3; print(1)'", Path("/tmp")))
+        self.assertFalse(d_inline.is_heavy)
+        d_unit = pred.predict(ToolRequest("u1", "py_0", "auto", "Bash", "python3 -m unittest test_solver.py -v", Path("/tmp")))
+        self.assertTrue(d_unit.is_heavy, "Fast python3 -c must never poison python3 -m unittest into unaligned fast lane")
+        # Even after 3 light shell calls in the same session, explicit test runners must not drop to light_session prior.
+        for i, lc in enumerate(("ls", "cat solver.py", "git status")):
+            lr = ToolRequest(f"ls{i}", "py_sess", "auto", "Bash", lc, Path("/tmp"))
+            ld = pred.predict(lr)
+            pred.observe_completion(lr, ld, wall_s=0.02, cpu_s=0.02, peak_pids=1, peak_mem_mib=10.0, demoted=False)
+        d_unit_sess = pred.predict(ToolRequest("u2", "py_sess", "auto", "Bash", "python3 -m unittest test_solver.py -v", Path("/tmp")))
+        self.assertTrue(d_unit_sess.is_heavy)
+
+    def test_contended_multiprocess_blackbox_graduates_to_true_parallel(self) -> None:
+        pred = PreExecPredictor(inspect_files=False)
+        for i in range(2):
+            req = ToolRequest(f"b{i}", f"bb_{i}", "auto", "Bash", "./run_worker.sh", Path("/tmp"))
+            d = pred.predict(req)
+            if i == 0:
+                self.assertFalse(d.is_heavy)
+            # Observed under heavy host contention: eff_cores compressed to 1.1x, yet spawned 7 PIDs & burned 1.8s CPU
+            pred.observe_completion(req, d, wall_s=1.6, cpu_s=1.8, peak_pids=7, peak_mem_mib=180.0,
+                                    demoted=(i == 0), host_contended=True)
+        d_next = pred.predict(ToolRequest("b2", "bb_2", "auto", "Bash", "./run_worker.sh", Path("/tmp")))
+        self.assertTrue(d_next.is_heavy)
+        self.assertEqual(d_next.scaling_class, "true_parallel")
 
 
 if __name__ == "__main__":

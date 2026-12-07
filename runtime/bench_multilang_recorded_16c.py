@@ -152,9 +152,12 @@ def run_trial(
                 by_fam.setdefault(t["family"], []).append(t)
             interleaved_ml: list[tuple[int, dict[str, Any]]] = []
             max_f = max(len(v) for v in by_fam.values())
+            fam_order = [f for f in ("cpp", "rust", "go", "node", "devops") if f in by_fam] + sorted(
+                f for f in by_fam if f not in {"cpp", "rust", "go", "node", "devops"}
+            )
             for copy_idx in range(copies):
                 for j in range(max_f):
-                    for fam in ("cpp", "rust", "go", "node", "devops"):
+                    for fam in fam_order:
                         lst = by_fam.get(fam, [])
                         if j < len(lst):
                             interleaved_ml.append((copy_idx, lst[j]))

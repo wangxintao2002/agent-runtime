@@ -6,7 +6,13 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from runtime.parallelism import align_argv, align_environment, align_shell_command
+from runtime.parallelism import (
+    FAST_LANE_BLAS_ENV_KEYS,
+    align_argv,
+    align_environment,
+    align_fast_lane_environment,
+    align_shell_command,
+)
 
 
 class TestParallelismAlignment(unittest.TestCase):
@@ -23,6 +29,17 @@ class TestParallelismAlignment(unittest.TestCase):
         cleared = align_environment(env, None)
         self.assertNotIn("OMP_NUM_THREADS", cleared)
         self.assertNotIn("GOMAXPROCS", cleared)
+
+    def test_fast_lane_blas_alignment(self) -> None:
+        base = {"PATH": "/usr/bin", "OMP_NUM_THREADS": "8", "OPENBLAS_NUM_THREADS": "64"}
+        fast = align_fast_lane_environment(base)
+        for key in FAST_LANE_BLAS_ENV_KEYS:
+            self.assertEqual(fast[key], "1")
+        # Must not clobber unrelated keys or OMP_NUM_THREADS
+        self.assertEqual(fast["OMP_NUM_THREADS"], "8")
+        self.assertEqual(fast["PATH"], "/usr/bin")
+        # Must return a copy
+        self.assertEqual(base["OPENBLAS_NUM_THREADS"], "64")
 
     def test_shell_command_alignment(self) -> None:
         self.assertIn("-T4", align_shell_command("zstd -T0 -9 in.dat -o out.zst", 4))

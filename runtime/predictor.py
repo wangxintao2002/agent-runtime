@@ -76,6 +76,20 @@ def _classify_segment(seg: str) -> tuple[int, str, str]:
 
     exe = core[0].rsplit("/", 1)[-1]
     sub = core[1].rsplit("/", 1)[-1] if len(core) > 1 and not core[1].startswith("-") else ""
+    if not sub and len(core) > 1:
+        for i, tok in enumerate(core[1:], start=1):
+            if tok == "-m" and i + 1 < len(core):
+                sub = f"m:{core[i + 1].rsplit('/', 1)[-1]}"
+                break
+            if tok in ("-c", "-e"):
+                sub = tok
+                break
+            if tok == "-":
+                sub = "stdin"
+                break
+            if tok in ("--test", "--build", "--check"):
+                sub = tok
+                break
 
     if TRUE_PARALLEL_RE.search(seg):
         prio, cmd_class = 4, "parallel_build_test"
@@ -90,8 +104,6 @@ def _classify_segment(seg: str) -> tuple[int, str, str]:
     else:
         prio, cmd_class = 1, f"other:{exe}"
 
-    if not sub:
-        sub = next((t for t in core[1:] if t in ("--test", "--build", "--check")), "")
     if sub:
         norm_sub = re.sub(r"\d+", "N", sub)[:48]
         sig = f"{exe}:{norm_sub}"
@@ -433,8 +445,10 @@ class PreExecPredictor:
                  if needs_fs_phase else "cold")
         ws = self._get_ws_scale(req.cwd) if self.inspect_files and needs_fs_phase and phase != "inc" else 1.0
         key = f"{sig}@{phase}"
-        feats = {f"p:{key}": 1.0, f"s:{sig}": 0.10 if parallel_prior and phase == "inc" else 0.35,
-                 f"e:{exe}": 0.25}
+        feats = {f"p:{key}": 1.0, f"s:{sig}": 0.10 if parallel_prior and phase == "inc" else 0.35}
+        # Generic interpreters run wildly unrelated scripts/modules; don't couple them via shared e:{exe}.
+        if not (exe.startswith("python") or exe in ("bash", "sh", "node")):
+            feats[f"e:{exe}"] = 0.25
         for flag in ("--test", "--workspace", "--release", "-race"):
             if flag in req.command:
                 feats[f"f:{flag}"] = 0.25
@@ -458,7 +472,9 @@ class PreExecPredictor:
             else:
                 wall_prior = {"cold": 4.0, "race": 8.0, "inc": 0.75}[phase] * ws
                 priors = (2 * wall_prior, wall_prior, 2.0, 128.0, 4.0)
-        elif cls == "python_test_exec" and not light_session:
+        elif cls == "python_test_exec" and not (
+            light_session and not re.search(r"\b(?:unittest|pytest|py\.test|nosetests|tox)\b", segment)
+        ):
             priors = (1.5 * ws, 1.5 * ws, 1.0, 64.0, 2.0)
         elif cls == "custom_script" and heavy_session:
             priors = (1.2, 1.2, 1.0, 32.0, 2.0)
@@ -477,7 +493,8 @@ class PreExecPredictor:
             promoted = bool(stats and stats.demotion_obs and stats.heavy_rate >= 0.5)
 
         parallel = (parallel_prior or eff >= self.true_parallel_eff_cores_thresh
-                    or (eff >= 1.5 and pids >= self.true_parallel_pids_thresh))
+                    or (eff >= 1.5 and pids >= self.true_parallel_pids_thresh)
+                    or (cpu >= 0.85 and pids >= 4.5))
         parallel_cpu = 0.0
         if eff > 1.05 and cpu > wall:
             parallel_cpu = min(cpu, (cpu - wall) / (1 - 1 / max(2.0, eff)))

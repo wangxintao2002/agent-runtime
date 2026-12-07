@@ -26,6 +26,25 @@ UNIVERSAL_THREAD_ENV_KEYS: tuple[str, ...] = (
 )
 
 
+# Implicit dense-BLAS user-space spinlock pools that default to host nproc (64-128 threads)
+# and cause severe futex livelocks if left unbounded on single-core fast-lane processes.
+FAST_LANE_BLAS_ENV_KEYS: tuple[str, ...] = (
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
+
+def align_fast_lane_environment(base_env: dict[str, str]) -> dict[str, str]:
+    """Bound hidden BLAS spinlock pools to 1 thread for single-core fast-lane calls."""
+    out = dict(base_env)
+    for k in FAST_LANE_BLAS_ENV_KEYS:
+        out[k] = "1"
+    return out
+
+
 def align_environment(base_env: dict[str, str], parallelism: int | None) -> dict[str, str]:
     """Return a clean copy of `base_env` with cross-ecosystem thread-pool knobs aligned."""
     out = dict(base_env)

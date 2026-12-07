@@ -26,7 +26,7 @@ from typing import Any, Callable
 from runtime.cgroup_manager import RuntimeCgroupDomain, TelemetryCollector, read_psi
 from runtime.macro_controller import MacroBudgetController
 from runtime.models import ToolExecutionResult, ToolRequest, command_metrics_script, is_lc_group, parse_cmd_metrics_file
-from runtime.parallelism import align_argv, align_environment, align_shell_command
+from runtime.parallelism import align_argv, align_environment, align_fast_lane_environment, align_shell_command
 from runtime.predictor import PreExecPredictor
 from runtime.reactive_fallback import ReactiveFallbackMonitor
 
@@ -494,6 +494,8 @@ class AgentOSRuntime:
         if aligned_p is not None:
             command = align_shell_command(command, aligned_p)
             lines.extend(f"export {k}={shlex.quote(v)}" for k, v in align_environment({}, aligned_p).items())
+        elif self.enable_alignment and target == self.domain.fast_lane:
+            lines.extend(f"export {k}={shlex.quote(v)}" for k, v in align_fast_lane_environment({}).items())
         lines.append(command_metrics_script(command, cpufile))
         self.reactive.register_external_pidfile(call_key, pidfile, allow_demote=allow_demote)
         return "setsid -w bash -c " + shlex.quote("\n".join(lines)), pidfile, cpufile
@@ -539,7 +541,15 @@ class AgentOSRuntime:
 
         base_env = dict(os.environ)
         base_env.update(req.env)
-        run_env = align_environment(base_env, aligned_p) if self.enable_alignment else base_env
+        if self.enable_alignment:
+            if aligned_p is not None:
+                run_env = align_environment(base_env, aligned_p)
+            elif lane_name == "fast":
+                run_env = align_fast_lane_environment(base_env)
+            else:
+                run_env = base_env
+        else:
+            run_env = base_env
 
         if req.argv is not None:
             argv = align_argv(req.argv, aligned_p) if self.enable_alignment else req.argv
