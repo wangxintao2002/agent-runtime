@@ -76,15 +76,16 @@ def _classify_segment(seg: str) -> tuple[int, str, str]:
 
     exe = core[0].rsplit("/", 1)[-1]
     sub = core[1].rsplit("/", 1)[-1] if len(core) > 1 and not core[1].startswith("-") else ""
+    is_interpreter = exe.startswith("python") or exe in ("bash", "sh", "node", "perl", "ruby")
     if not sub and len(core) > 1:
         for i, tok in enumerate(core[1:], start=1):
-            if tok == "-m" and i + 1 < len(core):
+            if is_interpreter and tok == "-m" and i + 1 < len(core):
                 sub = f"m:{core[i + 1].rsplit('/', 1)[-1]}"
                 break
-            if tok in ("-c", "-e"):
+            if is_interpreter and tok in ("-c", "-e"):
                 sub = tok
                 break
-            if tok == "-":
+            if is_interpreter and tok == "-":
                 sub = "stdin"
                 break
             if tok in ("--test", "--build", "--check"):
@@ -492,9 +493,10 @@ class PreExecPredictor:
                 source = "online_calibrated"
             promoted = bool(stats and stats.demotion_obs and stats.heavy_rate >= 0.5)
 
+        pipe_stages = req.command.count("|")
         parallel = (parallel_prior or eff >= self.true_parallel_eff_cores_thresh
                     or (eff >= 1.5 and pids >= self.true_parallel_pids_thresh)
-                    or (cpu >= 0.85 and pids >= 4.5))
+                    or (cpu >= 0.85 and pids >= 4.5 + pipe_stages))
         parallel_cpu = 0.0
         if eff > 1.05 and cpu > wall:
             parallel_cpu = min(cpu, (cpu - wall) / (1 - 1 / max(2.0, eff)))
@@ -511,7 +513,13 @@ class PreExecPredictor:
         elif prob < self.heavy_threshold:
             tier, scaling = "light", "light"
         elif parallel:
-            burst = (source != "prior" or phase == "inc") and cpu < 2.5 and work < 1.5 and mem < 512
+            burst = (
+                (source != "prior" or phase == "inc")
+                and cpu < 2.5
+                and work < 1.5
+                and mem < 512
+                and (parallel_prior or pids < 4.5)
+            )
             tier, scaling = ("aligned_burst" if burst else "heavy_parallel"), "true_parallel"
         else:
             tier, scaling = "heavy_serial", "low_parallel"

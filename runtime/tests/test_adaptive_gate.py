@@ -341,10 +341,15 @@ class TestAdaptiveParallelGate(unittest.TestCase):
             pressure.assert_called_once()
             pressure.return_value = (16., 0.8)
             self.assertLess(admit(1.25, 0.2), expanded)
-            pressure.return_value = (4., 0.1)
+            # High PSI with idle cores (active_cores < 0.88 * total_cpus) must not falsely contract!
+            before_idle_psi = gate.snapshot()["psi_scale"]
+            pressure.return_value = (8., 0.85)
             admit(1.5, 0.2)
+            self.assertEqual(gate.snapshot()["psi_scale"], before_idle_psi)
+            pressure.return_value = (4., 0.1)
+            admit(1.75, 0.2)
             self.assertGreater(gate.snapshot()["psi_scale"], 1.)
-            admit(1.51, 0.7)
+            admit(1.76, 0.7)
             self.assertEqual(gate.snapshot()["psi_scale"], 1.)
 
     def test_projected_memory_caps_workers_blocks_peer_and_allows_solo_progress(self) -> None:

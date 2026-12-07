@@ -127,12 +127,12 @@ class AdaptiveParallelGate:
             return
         self._last_psi_update_s = now
         active_cores, cpu_psi = cpu_pressure_fn()
-        if cpu_psi < 0.25 and active_cores < 0.92 * self.total_cpus and self._waiting > 0:
+        if cpu_psi < 0.35 and active_cores < 0.90 * self.total_cpus and self._waiting > 0:
             self._psi_scale = min(1.25, self._psi_scale + 0.08)
-        elif cpu_psi > 0.70:
+        elif cpu_psi > 0.78 and active_cores >= 0.88 * self.total_cpus:
             self._psi_scale = max(0.75, self._psi_scale * 0.92)
-        elif cpu_psi <= 0.55 and self._psi_scale < 1.0 and self._waiting > 0:
-            self._psi_scale = min(1.0, self._psi_scale + 0.03)
+        elif cpu_psi <= 0.60 and self._psi_scale < 1.0 and self._waiting > 0:
+            self._psi_scale = min(1.0, self._psi_scale + 0.04)
 
     def _effective_limits(self, heavy_budget_cores: int, mem_ratio: float) -> tuple[int, int, float]:
         budget = max(1, int(heavy_budget_cores))

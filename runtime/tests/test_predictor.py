@@ -451,6 +451,19 @@ class TestPreExecPredictor(unittest.TestCase):
         d_next = pred.predict(ToolRequest("b2", "bb_2", "auto", "Bash", "./run_worker.sh", Path("/tmp")))
         self.assertTrue(d_next.is_heavy)
         self.assertEqual(d_next.scaling_class, "true_parallel")
+        self.assertEqual(d_next.tier, "heavy_parallel")
+
+        # Multi-stage Unix shell pipelines naturally fork 1 PID per stage; they must NOT be misclassified as
+        # true_parallel, and non-interpreter flags like `jq -c` must not fragment signatures.
+        self.assertEqual(extract_command_signature("Bash", "jq -c '.event' logs.jsonl | sort | head -20")[1], "jq")
+        pipe_cmd = "zstdcat logs/a.jsonl.zst | jq -c 'select(.err)' | awk '{print $1}' | sort | head -20"
+        p_pipe = PreExecPredictor(inspect_files=False)
+        for i in range(3):
+            pr = ToolRequest(f"p{i}", f"dev_{i}", "auto", "Bash", pipe_cmd, Path("/tmp"))
+            pd = p_pipe.predict(pr)
+            p_pipe.observe_completion(pr, pd, wall_s=1.4, cpu_s=1.3, peak_pids=6, peak_mem_mib=80.0, demoted=False)
+        pd_next = p_pipe.predict(ToolRequest("p3", "dev_3", "auto", "Bash", pipe_cmd, Path("/tmp")))
+        self.assertNotEqual(pd_next.scaling_class, "true_parallel")
 
 
 if __name__ == "__main__":
