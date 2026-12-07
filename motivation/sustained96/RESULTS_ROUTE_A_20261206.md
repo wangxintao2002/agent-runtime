@@ -1,11 +1,11 @@
-# 纯在线学习预测器与动态需求权重（Route A V5，`307ca45`）四套 96 并发实测结果
+# 纯在线学习预测器与多维闭环调度（Route A V5–V5.3）全套实测结果
 
-本报告记录 **Route A V5（commit `307ca45`，在 V4 `2a04d37` 基础上升级）** 在独立空闲物理机上的 96 并发闭环对照结果。系统全程**零离线训练权重、零静态车道权重调参、零业务语义标签**，通过以下四项机制替代早期硬 `cpuset` 切核与静态阈值启发式：
+本报告记录 **Route A V5 (`307ca45`) → V5.1 (`5c151db`) → V5.3 (`d8d2e75`)** 在独立空闲物理机（`powerleader1`）上的全套对照结果，覆盖：经典四套 96 并发基准、95 路 `12–14 GiB` (`swap=0`) 紧内存防 OOM 验证，以及全新录制 120 题 5 大跨生态 OOD 与 10 生态大混跑防过拟合验证。系统全程**零离线训练权重、零静态车道权重调参、零业务语义标签**，通过以下核心机制替代早期硬 `cpuset` 切核与静态阈值启发式：
 
-1. **非平稳纯在线对数空间岭回归资源曲线预测（[`runtime/predictor.py`](../../runtime/predictor.py)）**：提取命令结构、阶段（`cold/inc/race`）与输入规模特征，以带遗忘因子与突变精度松弛的对角 RLS 在线估计 `(cpu_s, wall_s, W_s, W_p, eff_cores, mem_mib, pids)` 连续资源曲线；结合内核 PSI `cpu.pressure` 做竞争删失防负反馈，输出竞争不变工作量 `min(wall, W_s + W_p/2, cpu/2)`。
-2. **多维闭环准入：凸老化 SRPT + 会话结转 + PSI-AIMD + 预测内存预留（[`runtime/scheduler.py`](../../runtime/scheduler.py)、[`runtime/cgroup_manager.py`](../../runtime/cgroup_manager.py)）**：以凸老化避免短任务退化为 FIFO 并封顶尾排队，引入跨轮会话累计排队结转防止单 Agent 反复受罚；按 250ms 窗口内核 CPU PSI 与活跃核动态伸缩并发包络，并将预测内存 `pred_mem_mib` 接入准入预扣与并行度安全封顶。
-3. **后台 20 Hz 动态需求比例 `cpu.weight`（[`runtime/macro_controller.py`](../../runtime/macro_controller.py)）**：根据实时活跃轻任务数与重池预测并行核需求动态写入 cgroup v2 `cpu.weight`，普通无标签流量下实现 **`0` 次 `cpuset` 重建**（仅显式 `lc` 保留硬洁净核隔离）。
-4. **干扰感知兜底降级与零入侵纯命令计时（[`runtime/reactive_fallback.py`](../../runtime/reactive_fallback.py)、[`runtime/models.py`](../../runtime/models.py)）**：以真实 CPU 时间、有效并行核数、内存与 PID 阈值避免误伤 Shell 管道；仅在托管模式注入零 fork `$EPOCHREALTIME + times` 计时，`baseline_claude_unmanaged` 保持零包装零开销。
+1. **非平稳纯在线对数空间岭回归资源曲线预测（[`runtime/predictor.py`](../../runtime/predictor.py)）**：提取命令结构、解释器子命令、阶段（`cold/inc/race`）与输入规模特征，以带遗忘因子与突变精度松弛的对角 RLS 在线估计 `(cpu_s, wall_s, W_s, W_p, eff_cores, mem_mib, pids)` 连续资源曲线；结合内核 PSI `cpu.pressure` 做竞争删失防负反馈，并支持受争抢多进程黑盒脚本自动在线晋升为 `true_parallel`。
+2. **多维闭环准入：凸老化 SRPT + 会话结转 + CPU PSI-AIMD + 工作集余量防 OOM（[`runtime/scheduler.py`](../../runtime/scheduler.py)、[`runtime/cgroup_manager.py`](../../runtime/cgroup_manager.py)）**：以凸老化避免短任务退化为 FIFO 并封顶尾排队，引入跨轮会话累计排队结转防止单 Agent 反复受罚；按 250ms 窗口内核 CPU PSI 与活跃核动态伸缩并发包络；在 `swap=0` 紧内存下剔除可回收 `inactive_file`，基于实时工作集绝对 MiB 余量与 250ms Memory PSI 动态控并发与工作线程数。
+3. **跨生态并行度对齐与快车道 BLAS 自旋锁防护（[`runtime/parallelism.py`](../../runtime/parallelism.py)）**：除对重任务注入跨生态线程数与 CLI 并发参数外，V5.3 在受管单核 `fast_lane` 默认封顶隐式 BLAS 自旋锁线程池（`OPENBLAS/MKL/BLIS/NUMEXPR/VECLIB=1`，不碰 `OMP`），彻底消除“对齐悖论”（在线晋升快车道后反而触发 64 线程自旋锁活锁）。
+4. **后台 20 Hz 动态需求比例 `cpu.weight` 与零入侵计时（[`runtime/macro_controller.py`](../../runtime/macro_controller.py)、[`runtime/reactive_fallback.py`](../../runtime/reactive_fallback.py)、[`runtime/models.py`](../../runtime/models.py)）**：按轻/重实时核需求动态写入 cgroup v2 `cpu.weight`（普通无标签流量下实现 **`0` 次 `cpuset` 重建**）；仅在托管模式注入零 fork `$EPOCHREALTIME + times` 计时，`baseline_claude_unmanaged` 保持零包装零开销。
 
 ---
 
@@ -61,21 +61,64 @@
 
 ---
 
-## 4. 流式在线预测精度与复现命令
+## 4. 紧内存防 OOM 实测（Route A V5.1，`5c151db`，95 路真实并发，`swap=0`）
 
-使用 [`runtime/eval_predictor_online.py`](../../runtime/eval_predictor_online.py) 在 240 条真实工程轨迹上按严格时间因果顺序评估（零离线训练）：
+95 路常驻 Claude Code 进程自身匿名内存底噪即达 `10.5–11.1 GiB`。V5.1 剔除可回收 `inactive_file`、结合实时工作集绝对 MiB 余量与 250ms Memory PSI 动态准入（并实证避免 `swap=0` 下 `memory.high` 匿名直接回收活锁）：
 
-| 数据集（重/并行子集） | 样本数 | 指标 | 旧 Signature EMA | 新在线对数岭回归 (V5) | 改善 |
+| 内存上限 (`swap=0`) | 策略 | **失败 / 95** | **OOM-Kill** | **Mem PSI** | **Makespan** | **`wall_mean`** | **`P95`** | **峰值 PID** | **总 CPU** |
+| :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`96.0 GiB`** | Linux 裸跑 | `0 / 95` | `0` | `0.00%` | `117.5s` | `36.35s` | `51.84s` | `4019` | `760.5s` |
+| | **AgentOS V5.1** | **`0 / 95`** | **`0`** | **`0.00%`** | **`99.5s`** (`-15.3%`) | **`32.26s`** (`-11.3%`) | **`37.99s`** (`-26.7%`) | **`2163`** (`-46.2%`) | **`610.8s`** (`-19.7%`) |
+| **`14.0 GiB`** | Linux 裸跑 | **`14 / 95`** | **`15`** | `17.72%` | `68.8s`\* | `40.67s`\* | `60.19s`\* | `3911` | `865.1s` |
+| | AgentOS V5 | `0 / 95` | `0` | `0.00%` | `96.4s` | `52.62s` | `63.56s` | `2040` | `594.4s` |
+| | **AgentOS V5.1** | **`0 / 95`** | **`0`** | **`0.00%`** | **`99.2s`** | **`34.42s`** (`-34.6%` vs V5) | **`40.76s`** (`-35.9%` vs V5) | **`1984`** (`-49.3%`) | **`608.9s`** (`-29.6%`) |
+| **`12.0 GiB`** | Linux 裸跑 | **`25 / 95`** | **`31`** | `22.69%` | `68.5s`\* | `37.10s`\* | `58.56s`\* | `3025` | `847.6s` |
+| | AgentOS V5 | `0 / 95` | `0` | `0.00%` | `114.1s` | `85.56s` | `106.96s` | `2042` | `627.4s` |
+| | **AgentOS V5.1** | **`0 / 95`** | **`0`** | **`0.00%`** | **`96.4s`** (`-15.5%` vs V5) | **`42.28s`** (`-50.6%` vs V5) | **`50.98s`** (`-52.3%` vs V5) | **`1958`** (`-35.3%`) | **`603.0s`** (`-28.9%`) |
+
+> \* Linux 在 `14 / 12 GiB` 下 Makespan 偏短是因为 14–25 个重任务半途被 OOM-kill 提前退出。AgentOS V5.1 仅用 **`12.0 GiB`（宽松内存的 1/8）** 就以 `0` 阵亡、`0` OOM、`0.00%` Mem PSI 跑完 95 路任务，Makespan（`96.4s`）与 P95（`50.98s`）优于 Linux 在 `96.0 GiB` 下的裸跑表现。
+
+---
+
+## 5. 跨生态防过拟合验证（Route A V5.3，`d8d2e75`：新录 120 题 5 新生态 OOD + 10 生态大混跑）
+
+使用 [`ood_mixed_120_tasks.py`](../trace/workloads/multilang_devops/ood_mixed_120_tasks.py) 真实录制 **120/120 `trace_complete`**（零筛选）的 5 个全新生态（与原 5 生态零重合：`py_numpy` OpenBLAS/SciPy、`c_make` 纯 C11+GNU Make、`data_etl` `pigz`/`xz`+`sqlite3`/`pandas`/`awk`、`blackbox` 零正则先验脚本 `./run_worker.sh`+`./stage_check.sh`、`mixed_poly` C `.so`+Python `ctypes`+Node CLI），在 `powerleader1`（`1.0×` 原始 LLM 等待、`swap=0`）上实测 5 组对照：
+
+| 实验场景 | 规模与配置 | 策略 | **失败 / OOM** | **Steady** | **Batch** | **Makespan** | **95% 完工** | **Mean / P95** | **峰值 PID** | **峰值 RAM** | **总 CPU** |
+| :--- | :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **OOD-1：纯 5 新生态** | 120×3=360 路, 96 槽, 16 核, 96G | Linux | `55 / 0` | `60.7/m` | `14.4/m` | `1100.7s` | `1072.9s` | `121.0 / 360.1s` | `3058` | `14.98G` | `17594.5s` |
+| | (`AgentOS → Linux`) | **V5.3** | **`0 / 0`** | **`216.0/m` (`+256.1%`)** | **`110.1/m` (`+662.4%`)** | **`180.9s` (`-83.6%`)** | **`107.2s` (`-90.0%`)** | **`25.2 / 43.2s` (`-88.0%`)** | **`2213` (`-27.6%`)** | **`13.19G` (`-12.0%`)** | **`1546.4s` (`-91.2%`)** |
+| **OOD-2：10 生态大混跑** | 旧 5+新 5 各 12 题=360 路, 96 槽, 16 核, 96G | Linux | `1 / 0` | `94.5/m` | `29.3/m` | `705.4s` | `525.1s` | `70.7 / 199.8s` | `3579` | `17.40G` | `11222.8s` |
+| | (反序 `Linux → AgentOS`) | **V5.3** | **`0 / 0`** | **`179.2/m` (`+89.7%`)** | **`68.4/m` (`+133.1%`)** | **`305.2s` (`-56.7%`)** | **`120.3s` (`-77.1%`)** | **`30.5 / 45.5s` (`-77.2%`)** | **`2358` (`-34.1%`)** | **`15.16G` (`-12.8%`)** | **`1913.9s` (`-82.9%`)** |
+| **OOD-2B：零 BLAS 轻载** | 4 新生态(无 `py_numpy`), 288 路, 72 槽, 16 核 | Linux | `0 / 0` | `223.4/m` | `91.8/m` | `167.2s` | `96.8s` | `20.6 / 37.6s` | `1735` | `10.01G` | `1252.0s` |
+| | (CPU PSI 仅 29.8%) | **V5.3** | **`0 / 0`** | `209.1/m` (`-6.4%`) | **`93.9/m` (`+2.3%`)** | **`163.6s` (`-2.2%`)** | **`95.2s` (`-1.7%`)** | **`20.6 / 36.2s` (`-3.7%`)** | **`1576` (`-9.2%`)** | **`9.76G` (`-2.5%`)** | **`1226.9s` (`-2.0%`)** |
+| **OOD-2C：零 BLAS 8 核打满** | 4 新生态(无 `py_numpy`), 288 路, 72 槽, **8 核** | Linux | `0 / 0` | `117.5/m` | `67.4/m` | `230.5s` | `155.9s` | `35.0 / 63.2s` | `1939` | `10.27G` | `1216.0s` |
+| | (`Linux → AgentOS`) | **V5.3** | **`0 / 0`** | `108.9/m` (`-7.3%`) | **`75.5/m` (`+11.9%`)** | **`205.9s` (`-10.6%`)** | **`149.9s` (`-3.9%`)** | `35.6` / **`53.0s` (`-16.1%`)** | **`1559` (`-19.6%`)** | **`9.52G` (`-7.3%`)** | **`1196.2s` (`-1.6%`)** |
+| **OOD-3：10 生态紧内存** | 10 生态 95 路同发, 16 核, **`14.0 GiB`**, `swap=0` | Linux | **`4 / 4`** | — | — | `194.8s` | — | `52.8 / 166.8s` | `3103` | `14.00G` (MemPSI `1.48%`) | `3042.3s` |
+| | (`Linux → AgentOS`) | **V5.3** | **`0 / 0`** | — | — | **`54.7s` (`-71.9%`)** | — | **`26.9 / 38.4s` (`-77.0%`)** | **`2032` (`-34.5%`)** | **`12.42G` (MemPSI `0.00%`)** | **`521.2s` (`-82.9%`)** |
+
+> 在 **10 生态大混跑（OOD-2）** 中，**全部 10/10 生态同步提速、零单生态回退**：`cpp -41.5%`、`rust -31.3%`、`go -36.1%`、`node -13.8%`、`devops -65.5%`、`c_make -19.9%`、`data_etl -51.6%`、`blackbox -36.9%`、`mixed_poly -27.3%`、`py_numpy -90.1%`。在零 BLAS 8 核打满（OOD-2C）中，即使完全剔除 `py_numpy` / OpenBLAS，纯在线调度与准入仍实现 Batch **`+11.9%`**、Makespan **`-10.6%`**、P95 **`-16.1%`**、PIDs **`-19.6%`**，零先验 `data_etl` 均耗时 **`-16.0%`**。
+
+---
+
+## 6. 流式在线预测精度与复现命令
+
+使用 [`runtime/eval_predictor_online.py`](../../runtime/eval_predictor_online.py) 在经典与全新 OOD 真实轨迹上按严格时间因果顺序评估（零离线训练）：
+
+| 数据集（重/并行子集） | 样本数 | 指标 | 旧 Signature EMA | 新在线对数岭回归 (V5.3) | 改善 |
 | :--- | ---: | :--- | ---: | ---: | ---: |
-| `orig120` | 256 | `log-MAE` / `mean rel err` / `Spearman` | `0.8249` / `1.5159` / `0.3833` | **`0.4878` / `0.6309` / `0.6858`** | 相对误差 **`-58%`**，排序 **`+0.303`** |
-| `heldout120` | 252 | `log-MAE` / `mean rel err` / `Spearman` | `0.7733` / `1.4759` / `0.3647` | **`0.4787` / `0.6066` / `0.6344`** | 相对误差 **`-59%`**，排序 **`+0.270`** |
+| `orig120`（经典 5 生态） | 256 | `log-MAE` / `mean rel err` / `Spearman` | `0.8249` / `1.5159` / `0.3833` | **`0.4878` / `0.6309` / `0.6858`** | 相对误差 **`-58%`**，排序 **`+0.303`** |
+| `heldout120`（未见 5 生态） | 252 | `log-MAE` / `mean rel err` / `Spearman` | `0.7733` / `1.4759` / `0.3647` | **`0.4794` / `0.6098` / `0.6347`** | 相对误差 **`-59%`**，排序 **`+0.270`** |
+| `ood-mixed120`（全新 5 生态） | 111 | `log-MAE` / `mean rel err` / `Spearman` | `0.8393` / `2.9355` / `0.0789` | **`0.6754` / `2.1399` / `0.3921`** | 相对误差 **`-27%`**，排序 **`5.0×`** |
+| `heldout120 + ood120`（10 生态流） | 363 | `log-MAE` / `mean rel err` / `Spearman` | `0.7935` / `1.9222` / `0.4844` | **`0.5393` / `1.1148` / `0.6362`** | 相对误差 **`-42%`**，排序 **`+0.152`** |
 
-全量预测决策耗时 `P95 = 124–132 µs`；本地 **129/129** 项回归测试（52 项 runtime 单测 + 2 项真实 cgroup v2 E2E/proxy 测试 + 75 项 [`motivation/trace/run_tests.py`](../trace/run_tests.py)）全部通过。
+全量预测决策耗时 `P95 = 99–107 µs`；本地 **137/137** 项回归测试（60 项 runtime 单测 + 2 项真实 cgroup v2 E2E/proxy 测试 + 75 项 [`motivation/trace/run_tests.py`](../trace/run_tests.py)）全部通过，全部真机实验 `LEFTOVER_CGROUPS: []`。
 
 ```bash
-# 1. 流式在线预测精度复现
+# 1. 流式在线预测精度复现（支持经典集、OOD 集或 10 生态合流）
 PYTHONPATH=. python3 runtime/eval_predictor_online.py \
-  --recording-dirs motivation/trace/runs/multilang_devops/ds-heldout120-dec04
+  --recording-dirs motivation/trace/runs/multilang_devops/ds-heldout120-dec04 \
+                   motivation/trace/runs/multilang_devops/ds-ood-mixed120-dec07
 
 # 2. 未见 120 题 96 并发 2-pair 交叉验证（示例：NUMA 1 CPUs 20-35）
 systemd-run --user --scope --quiet --collect -- \

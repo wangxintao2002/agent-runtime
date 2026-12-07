@@ -9,28 +9,28 @@
 
 ---
 
-当前调度实验使用 C++、Go、Rust、Node.js 和 DevOps 的真实录制轨迹，在 96 并发持续补位下对比 Linux 默认调度与 AgentOS。[实验口径和复现入口](motivation/sustained96/PROTOCOL.md) · **[最新 Route A 纯在线学习四套基准结果（2026-12-06）](motivation/sustained96/RESULTS_ROUTE_A_20261206.md)**
+当前调度实验使用经典 5 大工程生态（C++、Go、Rust、Node.js、DevOps）及全新 5 大跨生态 OOD 任务（Python+OpenBLAS、纯 C/GNU Make、pigz/xz+SQLite/Pandas ETL、零先验黑盒脚本、C/Python/Node 混编）的真实录制轨迹，在 96 并发持续补位与 `12–14 GiB` (`swap=0`) 紧内存下对比 Linux 默认调度与 AgentOS。[实验口径和复现入口](motivation/sustained96/PROTOCOL.md) · **[最新 Route A V5–V5.3 全套基准与跨生态防过拟合结果](motivation/sustained96/RESULTS_ROUTE_A_20261206.md)**
 
 ## 仓库结构
 
 ```text
 agentos-next/
-├── runtime/                        # 核心两级运行时、生产 CLI、压测基准与 54 项单测/集成测试
+├── runtime/                        # 核心两级运行时、生产 CLI、压测基准与 62 项单测/集成测试
 │   ├── models.py                   # 通用云原生 QoS 抽象（默认 auto 零标签 / 可选 lc）+ 零 fork 纯命令计时解析
-│   ├── predictor.py                # 亚毫秒非平稳纯在线对数岭回归资源曲线预测器（遗忘 RLS + PSI 竞争删失）
+│   ├── predictor.py                # 亚毫秒非平稳纯在线对数岭回归预测器（遗忘 RLS + 解释器子命令解耦 + PSI 竞争删失）
 │   ├── macro_controller.py         # 20Hz 动态需求比例 cpu.weight（0 cpuset 重建）+ LLM_INFLIGHT 零迟滞核回收
-│   ├── scheduler.py                # 多维闭环 AdaptiveParallelGate（凸老化 SRPT + 会话结转 + PSI-AIMD + 预测内存准入）
-│   ├── parallelism.py              # 跨生态无侵入环境变量 & CLI 并行度对齐
-│   ├── cgroup_manager.py           # 委托 Linux cgroup v2 车道（+cpu 动态权重）+ 50ms/250ms 实时 PSI 遥测
+│   ├── scheduler.py                # 多维闭环 AdaptiveParallelGate（凸老化 SRPT + 会话结转 + PSI-AIMD + 工作集内存准入）
+│   ├── parallelism.py              # 跨生态无侵入环境变量 & CLI 并行度对齐（含单核快车道隐式 BLAS 自旋锁防护）
+│   ├── cgroup_manager.py           # 委托 Linux cgroup v2 车道（+cpu 动态权重）+ 50ms/250ms 实时 CPU/Memory PSI 与工作集遥测
 │   ├── reactive_fallback.py        # 干扰感知后台进程组兜底降级与用量采样
 │   ├── claude_gateway.py           # 多会话真实 Claude Code HTTP 钩子 + 离线 SSE 回放网关
 │   ├── agentos_cli.py              # 生产级统一 CLI（probe-cpus / gen-config / serve 上游代理与钩子）
 │   ├── eval_predictor_online.py    # 严格因果流式在线预测精度评估器
 │   ├── bench_*.py                  # 96 并发纯工程交叉基准、内存密度、阶段突变消融与多语言压测
 │   ├── out/                        # 规范化实测汇总 JSON 与报告
-│   └── tests/                      # 54 项离线单测 + 真 cgroup v2 + 代理端到端测试
+│   └── tests/                      # 62 项离线单测 + 真 cgroup v2 + 代理端到端测试
 ├── motivation/                     # 动机实证实验（Exp 1–6）与真实大模型轨迹录制器
-│   ├── trace/                      # Claude Code + DeepSeek 录制/回放框架（含 80 题多语言+DevOps 录制器）
+│   ├── trace/                      # Claude Code + DeepSeek 录制/回放框架（含经典 80/120 题与 120 题 OOD 跨生态录制器）
 │   └── exp1..exp6/                 # 6 组完整系统动机实验代码、分析与测试
 └── docs/                           # 复现手册、技术评审报告、高清实测图表与汇报 PPT
     ├── REPRODUCTION.md             # 完整端到端复现指南（环境/单测/录制/全部基准/生产部署）
@@ -43,7 +43,7 @@ agentos-next/
 ## 快速开始
 
 ```bash
-# 1. 运行全部 54 项核心单测与真实 cgroup v2 / 上游代理集成测试（~6 秒）
+# 1. 运行全部 62 项核心单测与真实 cgroup v2 / 上游代理集成测试（~6 秒）
 systemd-run --user --scope --quiet --collect -- python3 -m unittest discover -s runtime/tests -v
 
 # 2. 探测单 NUMA 最空闲 16 个物理核
