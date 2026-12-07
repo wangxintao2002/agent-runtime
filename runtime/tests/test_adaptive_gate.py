@@ -7,27 +7,30 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from runtime.cgroup_manager import TelemetryCollector
+from runtime.cgroup_manager import RuntimeCgroupDomain, TelemetryCollector
 from runtime.macro_controller import MacroBudgetController
 from runtime.reactive_fallback import ReactiveFallbackMonitor
-from runtime.scheduler import AdaptiveParallelGate, default_heavy_slots, memory_backpressure_scale
+from runtime.scheduler import AdaptiveParallelGate, AgentOSRuntime, default_heavy_slots, memory_backpressure_scale
 
 
 class TestWindowedTelemetry(unittest.TestCase):
     def test_cpu_window_ema_and_missing_pressure_sample(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch("runtime.cgroup_manager.time.monotonic") as clock:
             root = Path(tmp)
-            telemetry = TelemetryCollector(Mock(root=root, memory_max_gib=1., verify_no_escapes=list))
+            telemetry = TelemetryCollector(Mock(spec=["root", "memory_max_gib", "verify_no_escapes"],
+                                                root=root, memory_max_gib=1., verify_no_escapes=list))
             baseline = dict(cpu_stat={"usage_usec": 0}, cpu_pressure={"some": {"total_usec": 0}},
-                            memory_current=0, pids_current=0)
+                            memory_pressure={"some": {"total_usec": 120000}}, memory_current=0, pids_current=0)
             (root / "memory.current").write_text("0")
             (root / "pids.current").write_text("0")
             cpu, psi = root / "cpu.stat", root / "cpu.pressure"
             cpu.write_text("usage_usec 500000")
             psi.write_text("some avg10=0 total=100000")
+            mem_psi = root / "memory.pressure"
+            mem_psi.write_text("some avg10=0 total=140000")
             clock.return_value = 0.
             with patch("runtime.cgroup_manager.snapshot_group", return_value=baseline), \
                  patch("runtime.cgroup_manager.read_host_diskstats", return_value={}):
@@ -36,18 +39,22 @@ class TestWindowedTelemetry(unittest.TestCase):
                 clock.return_value = 0.25
                 ticks = 0
                 samples = []
+                mem_samples = []
 
                 def advance_tick(timeout):
                     nonlocal ticks
                     if ticks % 5 == 0:
                         samples.append(telemetry.live_cpu_pressure())
+                        mem_samples.append(telemetry.live_mem_psi())
                     ticks += 1
                     clock.return_value = 0.25 + ticks * telemetry.interval_s
                     if ticks == 5:
                         cpu.write_text("usage_usec 1500000")
                         psi.write_text("some avg10=0 total=400000")
+                        mem_psi.unlink()
                     elif ticks == 10:
                         psi.unlink()
+                        mem_psi.write_text("some avg10=0 total=150000")
                     elif ticks == 15:
                         psi.write_text("some avg10=0 total=500000")
                     elif ticks == 16:
@@ -57,8 +64,73 @@ class TestWindowedTelemetry(unittest.TestCase):
                     telemetry._run()
                 self.assertEqual(samples[:3], [(2., 0.4), (3., 0.7), (1.5, 0.7)])
                 self.assertAlmostEqual(samples[3][1], 0.45)
+                for sample, expected in zip(mem_samples, [0.08, 0.08, 0.05, 0.025], strict=True):
+                    self.assertAlmostEqual(sample, expected)
                 telemetry.reset_baseline()
                 self.assertEqual(telemetry.live_cpu_pressure(), (0., 0.))
+                self.assertEqual(telemetry.live_mem_psi(), 0.)
+
+    def test_working_set_peak_and_heavy_memory_high_hysteresis(self) -> None:
+        mib = 2**20
+        with tempfile.TemporaryDirectory() as tmp:
+            delegated = Path(tmp)
+            (delegated / "cgroup.controllers").write_text("cpuset memory pids")
+            (delegated / "cgroup.subtree_control").write_text("cpuset memory pids")
+            with patch("runtime.cgroup_manager.resolve_delegated_cgroup_root", return_value=delegated), \
+                 patch.object(RuntimeCgroupDomain, "set_heavy_cpus"):
+                domain = RuntimeCgroupDomain.create([0, 1], memory_max_gib=1, enable_memory_high=True)
+            root = domain.root
+            self.assertEqual(int((root / "memory.high").read_text()), round(0.96 * 2**30))
+            for name, value in {"cpu.stat": "usage_usec 0", "cpu.pressure": "some avg10=0 total=0",
+                                "memory.events": "oom_kill 0", "cpuset.cpus.effective": "0-1",
+                                "pids.current": "3"}.items():
+                (root / name).write_text(value)
+            current, stat = root / "memory.current", root / "memory.stat"
+            heavy_current = domain.heavy_parent / "memory.current"
+            heavy_high = domain.heavy_parent / "memory.high"
+            current.write_text(str(920 * mib))
+            stat.write_text(f"inactive_file {120 * mib}")
+            heavy_current.write_text(str(350 * mib))
+            telemetry = TelemetryCollector(domain)
+            with patch("runtime.cgroup_manager.read_host_diskstats", return_value={}):
+                telemetry.reset_baseline()
+            self.assertEqual(telemetry.live_mem_ratio(), 800 / 1024)
+            current.write_text(str(940 * mib))
+            self.assertEqual(telemetry.live_mem_ratio(fresh=True), 820 / 1024)
+            stat.unlink()
+            self.assertEqual(telemetry.live_mem_ratio(fresh=True), 940 / 1024)
+            stat.write_text(f"inactive_file {140 * mib}")
+            target = int(0.92 * 2**30) - 450 * mib
+            tick = 0
+
+            def advance(timeout):
+                nonlocal tick
+                if tick == 0:
+                    self.assertEqual(int(heavy_high.read_text()), target)
+                    current.write_text(str(930 * mib))
+                    stat.write_text(f"inactive_file {130 * mib}")
+                    heavy_current.write_text(str(380 * mib))
+                elif tick == 1:
+                    self.assertEqual(telemetry.current_working_mem_mib, 790)
+                elif tick == 5:
+                    self.assertEqual(telemetry.current_working_mem_mib, 800)
+                    heavy_current.write_text(str(450 * mib))
+                elif tick == 10:
+                    self.assertEqual(int(heavy_high.read_text()), target + 100 * mib)
+                    current.write_text(str(820 * mib))  # 690 MiB is in the hysteresis band.
+                elif tick == 15:
+                    current.write_text(str(750 * mib))
+                elif tick == 20:
+                    self.assertEqual(heavy_high.read_text(), "max\n")
+                    telemetry._stop.set()
+                tick += 1
+
+            with patch.object(telemetry._stop, "wait", side_effect=advance), \
+                 patch.object(domain, "set_heavy_memory_high", wraps=domain.set_heavy_memory_high) as write:
+                telemetry._run()
+            self.assertEqual(write.call_args_list, [call(target), call(target + 100 * mib), call(None)])
+            self.assertEqual(telemetry.current_mem_mib, 750)
+            self.assertEqual(telemetry.peak_mem_mib, 940)
 
 
 class TestAdaptiveParallelGate(unittest.TestCase):
@@ -308,6 +380,84 @@ class TestAdaptiveParallelGate(unittest.TestCase):
         self.assertEqual(gate.snapshot()["reserved_mem_mib"], 150.)
         gate.release(second, 150.)
         self.assertEqual(gate.snapshot()["reserved_mem_mib"], 0.)
+
+    def test_resident_base_admits_builds_until_headroom_or_psi_blocks(self) -> None:
+        for cause in ("headroom", "psi"):
+            with self.subTest(cause=cause):
+                gate = AdaptiveParallelGate(4, 16)
+                ratio, psi = 0.85, 0.0
+
+                def acquire(agent, estimate):
+                    return gate.acquire(agent, lambda: 16, lambda: ratio, est_mem_mib=estimate,
+                                        mem_max_mib=14 * 1024, mem_psi_fn=lambda: psi)
+
+                with patch.object(gate._cond, "wait", side_effect=AssertionError("unexpected serialization")):
+                    held = [acquire(str(i), 200.) for i in range(4)]
+                self.assertEqual(gate.snapshot()["reserved_mem_mib"], 800.)
+                # Four 280 MiB-floored reservations leave ~260 MiB available on 14 GiB @ 85%.
+                estimate = 400. if cause == "headroom" else 200.
+                psi = 0.10 if cause == "psi" else 0.
+
+                def recover(timeout):
+                    nonlocal ratio, psi
+                    self.assertEqual(ratio, 0.85, "admission remained blocked after recovery")
+                    self.assertEqual(gate.snapshot()["predictive_mem_blocks"], 1)
+                    self.assertEqual(gate.snapshot()["active_parallel"], 4)
+                    ratio, psi = 0.78, 0.
+
+                with patch.object(gate._cond, "wait", side_effect=recover) as wait:
+                    peer = acquire("peer", estimate)
+                wait.assert_called_once()
+                gate.release(peer, estimate)
+                for p in held:
+                    gate.release(p, 200.)
+                self.assertEqual(gate.snapshot()["reserved_mem_mib"], 0.)
+
+    def test_memory_psi_serializes_without_an_estimate(self) -> None:
+        gate = AdaptiveParallelGate(8, 16)
+        first = gate.acquire("holder", lambda: 16, lambda: 0.2)
+        with patch.object(gate._cond, "wait", side_effect=lambda timeout: gate.release(first)) as wait:
+            peer = gate.acquire("peer", lambda: 16, lambda: 0.2, mem_psi_fn=lambda: 0.10)
+        wait.assert_called_once()
+        self.assertLessEqual(peer, 2)
+        gate.release(peer)
+
+    def test_96_gib_estimates_preserve_abundant_memory_admission(self) -> None:
+        def admit_peers(**signals):
+            gate = AdaptiveParallelGate(8, 16)
+            with patch.object(gate._cond, "wait", side_effect=AssertionError("unexpected wait")):
+                workers = [gate.acquire(str(i), lambda: 16, lambda: 0.2, **signals) for i in range(11)]
+            self.assertEqual(gate.snapshot()["backpressure_events"], 0)
+            return workers
+
+        self.assertEqual(admit_peers(est_mem_mib=200., mem_max_mib=96 * 1024, mem_psi_fn=lambda: 0.),
+                         admit_peers())
+
+    def test_serial_lane_reserves_only_under_memory_pressure(self) -> None:
+        rt = AgentOSRuntime.__new__(AgentOSRuntime)
+        rt.enable_prediction = rt.enable_memory_backpressure = rt.enable_alignment = True
+        rt.parallel_gate = AdaptiveParallelGate(8, 16)
+        rt.domain = Mock(heavy_shared=Path("/heavy/shared"))
+        rt.macro = Mock()
+        rt.macro.current_heavy_budget.return_value = 16
+        rt.telemetry = Mock(mem_max_mib=96 * 1024)
+        rt.telemetry.live_cpu_pressure.return_value = (4., 0.)
+        req = Mock(task_group="auto", agent_id="serial")
+        for ratio, psi, est_mem, gated in [
+            (0.2, 0., 200., False), (0.85, 0., 200., False), (0.88, 0., 64., False),
+            (0.88, 0., 200., True), (0.2, 0.05, 200., True),
+        ]:
+            with self.subTest(ratio=ratio, psi=psi, est_mem=est_mem):
+                rt.telemetry.live_mem_ratio.return_value = ratio
+                rt.telemetry.live_mem_psi.return_value = psi
+                lane, group, aligned, tokens, demote = rt.acquire_lane(
+                    req, True, "low_parallel", tier="heavy_serial", est_mem_mib=est_mem)
+                self.assertEqual((lane, group, aligned, demote), ("heavy_shared", rt.domain.heavy_shared, 1, False))
+                self.assertEqual(tokens > 0, gated)
+                self.assertEqual(rt.parallel_gate.snapshot()["reserved_mem_mib"], est_mem if gated else 0.)
+                rt.release_lane(tokens, est_mem)
+                self.assertEqual(rt.parallel_gate.snapshot()["allocated_tokens"], 0)
+                self.assertEqual(rt.parallel_gate.snapshot()["reserved_mem_mib"], 0.)
 
     def test_abundant_ram_widened_bounded_processor_sharing(self) -> None:
         gate = AdaptiveParallelGate(max_slots=8, total_cpus=16, enable_memory_backpressure=True)

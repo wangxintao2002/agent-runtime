@@ -24,6 +24,7 @@ from typing import Any
 WHOLE_DISK_RE = re.compile(r"^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+)$")
 _CLK_TCK = float(os.sysconf("SC_CLK_TCK"))
 _PAGE_MIB = float(os.sysconf("SC_PAGE_SIZE")) / (1024.0 * 1024.0)
+_MIB = 2**20
 
 
 def format_cpu_list(cpus: list[int]) -> str:
@@ -59,6 +60,27 @@ def read_psi(path: Path) -> dict[str, dict[str, Any]]:
         fields = dict(tok.split("=", 1) for tok in parts[1:])
         out[parts[0]] = {"avg10": float(fields["avg10"]), "total_usec": int(fields["total"])}
     return out
+
+
+@dataclass
+class _PressureWindow:
+    """Keep a PSI delta and its elapsed time paired across missing samples."""
+
+    total_usec: int | None
+    sampled_at: float
+    ratio: float | None = None
+
+    def sample(self, path: Path, now: float) -> float:
+        try:
+            total = read_psi(path)["some"]["total_usec"]
+        except (OSError, ValueError, KeyError):
+            return self.ratio or 0.0
+        if self.total_usec is not None:
+            dt = max(1e-3, now - self.sampled_at)
+            ratio = max(0.0, min(1.0, (total - self.total_usec) / 1e6 / dt))
+            self.ratio = ratio if self.ratio is None else 0.5 * (self.ratio + ratio)
+        self.total_usec, self.sampled_at = total, now
+        return self.ratio or 0.0
 
 
 def read_host_diskstats() -> dict[str, int]:
@@ -178,15 +200,19 @@ def snapshot_group(group: Path) -> dict[str, Any]:
         "cpuset_effective": (group / "cpuset.cpus.effective").read_text(encoding="utf-8").strip(),
     }
     for fname, key in (("memory.pressure", "memory_pressure"), ("io.pressure", "io_pressure")):
-        fp = group / fname
-        if fp.exists():
-            out[key] = read_psi(fp)
-    mstat_fp = group / "memory.stat"
-    if mstat_fp.exists():
-        ms = read_kv_int(mstat_fp)
+        try:
+            out[key] = read_psi(group / fname)
+        except OSError:
+            pass
+    try:
+        ms = read_kv_int(group / "memory.stat")
+    except OSError:
+        pass
+    else:
         out["memory_stat"] = {
             "anon": ms.get("anon", 0),
             "file": ms.get("file", 0),
+            "inactive_file": ms.get("inactive_file", 0),
             "pgmajfault": ms.get("pgmajfault", 0),
         }
     return out
@@ -243,6 +269,7 @@ class RuntimeCgroupDomain:
     memory_max_gib: float
     _lock: threading.Lock
     has_cpu_weight: bool = False
+    enable_memory_high: bool = False
 
     @property
     def qa_lane(self) -> Path:
@@ -258,6 +285,8 @@ class RuntimeCgroupDomain:
         memory_max_gib: float = 48.0,
         pids_max: int = 32768,
         prefix: str = "agentos_rt",
+        *,
+        enable_memory_high: bool = False,
     ) -> "RuntimeCgroupDomain":
         delegated = resolve_delegated_cgroup_root()
         controllers = (delegated / "cgroup.controllers").read_text(encoding="utf-8").split()
@@ -280,8 +309,14 @@ class RuntimeCgroupDomain:
         try:
             (root / "cpuset.mems").write_text(f"{numa_node}\n", encoding="utf-8")
             (root / "cpuset.cpus").write_text(format_cpu_list(ordered) + "\n", encoding="utf-8")
-            (root / "memory.max").write_text(f"{int(round(memory_max_gib * 2**30))}\n", encoding="utf-8")
+            max_bytes = int(round(memory_max_gib * 2**30))
+            (root / "memory.max").write_text(f"{max_bytes}\n", encoding="utf-8")
             (root / "memory.swap.max").write_text("0\n", encoding="utf-8")
+            if enable_memory_high:
+                try:
+                    (root / "memory.high").write_text(f"{int(round(max_bytes * 0.96))}\n")
+                except OSError:
+                    pass
             (root / "pids.max").write_text(f"{pids_max}\n", encoding="utf-8")
             (root / "cgroup.subtree_control").write_text("+cpuset +memory +pids\n", encoding="utf-8")
 
@@ -316,6 +351,7 @@ class RuntimeCgroupDomain:
                 numa_node=numa_node,
                 memory_max_gib=memory_max_gib,
                 _lock=threading.Lock(),
+                enable_memory_high=enable_memory_high,
             )
             if "cpu" in controllers:
                 try:
@@ -350,6 +386,14 @@ class RuntimeCgroupDomain:
                         except (PermissionError, FileNotFoundError):
                             self.has_cpu_weight = False
                             raise
+
+    def set_heavy_memory_high(self, limit_bytes: int | None) -> None:
+        with self._lock:
+            try:
+                limit = "max" if limit_bytes is None else str(int(limit_bytes))
+                (self.heavy_parent / "memory.high").write_text(f"{limit}\n")
+            except OSError:
+                pass
 
     def set_heavy_cpus(self, cpus: list[int]) -> dict[str, list[int]]:
         """Atomically resize `heavy` parent and redistribute disjoint CPU slices across `heavy_slots`."""
@@ -425,7 +469,16 @@ class TelemetryCollector:
         self._before_root: dict[str, Any] = {}
         self._before_disk: dict[str, int] = {}
         self._start_s = 0.0
+        self._sample_lock = threading.Lock()
         self.current_mem_mib = 0.0
+        self.current_working_mem_mib: float = 0.0
+        self.live_mem_psi_ratio: float = 0.0
+        self._heavy_mem_high_bytes: int | None = None
+        self._can_set_heavy_high = (
+            getattr(domain, "enable_memory_high", True)
+            and hasattr(domain, "set_heavy_memory_high")
+            and hasattr(domain, "heavy_parent")
+        )
         self.peak_mem_mib = 0.0
         self.peak_pids = 0
         self.peak_active_cores_250ms = 0.0
@@ -441,17 +494,50 @@ class TelemetryCollector:
     def mem_max_mib(self) -> float:
         return self._mem_max_mib
 
+    def live_mem_psi(self) -> float:
+        return self.live_mem_psi_ratio
+
+    def _read_inactive_file(self) -> int:
+        try:
+            return read_kv_int(self.domain.root / "memory.stat").get("inactive_file", 0)
+        except (OSError, ValueError):
+            return 0
+
+    def _sample_memory(self, inactive_file_bytes: int) -> None:
+        try:
+            cur_bytes = int((self.domain.root / "memory.current").read_text())
+        except (OSError, ValueError):
+            return
+        self.current_mem_mib = cur_bytes / _MIB
+        self.peak_mem_mib = max(self.peak_mem_mib, self.current_mem_mib)
+        self.current_working_mem_mib = max(0, cur_bytes - inactive_file_bytes) / _MIB
+
     def live_mem_ratio(self, fresh: bool = False) -> float:
-        """Instantaneous memory utilization ratio (`memory.current / memory.max`)."""
+        """Working-set fraction of the root limit, excluding inactive file cache."""
         if fresh:
+            with self._sample_lock:
+                self._sample_memory(self._read_inactive_file())
+        working_mib = self.current_working_mem_mib or self.current_mem_mib
+        return max(0.0, min(1.0, working_mib / self._mem_max_mib))
+
+    def _update_heavy_memory_high(self) -> None:
+        if not self._can_set_heavy_high:
+            return
+        working_ratio = self.current_working_mem_mib / self._mem_max_mib
+        if working_ratio >= 0.70 or self.live_mem_psi_ratio >= 0.03:
             try:
-                cur_mib = int((self.domain.root / "memory.current").read_text(encoding="utf-8").strip()) / (1024.0 * 1024.0)
-                self.current_mem_mib = cur_mib
-                if cur_mib > self.peak_mem_mib:
-                    self.peak_mem_mib = cur_mib
-            except OSError:
-                pass
-        return max(0.0, min(1.0, self.current_mem_mib / self._mem_max_mib))
+                heavy_bytes = int((self.domain.heavy_parent / "memory.current").read_text())
+            except (OSError, ValueError):
+                return
+            non_heavy_bytes = max(0, int(self.current_working_mem_mib * _MIB) - heavy_bytes)
+            root_bytes = int(self._mem_max_mib * _MIB)
+            target = max(256 * _MIB, min(root_bytes, int(0.92 * root_bytes) - non_heavy_bytes))
+            if self._heavy_mem_high_bytes is None or abs(target - self._heavy_mem_high_bytes) >= 64 * _MIB:
+                self.domain.set_heavy_memory_high(target)
+                self._heavy_mem_high_bytes = target
+        elif working_ratio < 0.65 and self.live_mem_psi_ratio < 0.01 and self._heavy_mem_high_bytes is not None:
+            self.domain.set_heavy_memory_high(None)
+            self._heavy_mem_high_bytes = None
 
     def start(self) -> None:
         self.reset_baseline()
@@ -459,67 +545,68 @@ class TelemetryCollector:
 
     def reset_baseline(self) -> None:
         """Reset telemetry baseline & peaks cleanly right before a timed benchmark window starts."""
-        self._start_s = time.monotonic()
-        self._before_root = snapshot_group(self.domain.root)
-        self._before_disk = read_host_diskstats()
-        self.current_mem_mib = self._before_root["memory_current"] / (1024.0 * 1024.0)
-        self.peak_mem_mib = self.current_mem_mib
-        self.peak_pids = self._before_root["pids_current"]
-        self.peak_active_cores_250ms = 0.0
-        self.live_active_cores = 0.0
-        self.live_cpu_psi_ratio = 0.0
-        self.affinity_escapes = []
+        with self._sample_lock:
+            self._start_s = time.monotonic()
+            self._before_root = snapshot_group(self.domain.root)
+            self._before_disk = read_host_diskstats()
+            self.current_mem_mib = self._before_root["memory_current"] / _MIB
+            inactive_file = self._before_root.get("memory_stat", {}).get("inactive_file", 0)
+            self.current_working_mem_mib = max(0.0, self.current_mem_mib - inactive_file / _MIB)
+            self.live_mem_psi_ratio = 0.0
+            if self._heavy_mem_high_bytes is not None:
+                self.domain.set_heavy_memory_high(None)
+                self._heavy_mem_high_bytes = None
+            self.peak_mem_mib = self.current_mem_mib
+            self.peak_pids = self._before_root["pids_current"]
+            self.peak_active_cores_250ms = 0.0
+            self.live_active_cores = 0.0
+            self.live_cpu_psi_ratio = 0.0
+            self.affinity_escapes = []
 
     def _run(self) -> None:
         tick = 0
         next_due = time.monotonic()
-        mem_fp = self.domain.root / "memory.current"
         pids_fp = self.domain.root / "pids.current"
         cstat_fp = self.domain.root / "cpu.stat"
-        psi_fp = self.domain.root / "cpu.pressure"
+        cpu_psi_fp = self.domain.root / "cpu.pressure"
+        mem_psi_fp = self.domain.root / "memory.pressure"
         baseline = None
         while not self._stop.is_set():
-            try:
-                m = int(mem_fp.read_text(encoding="utf-8").strip()) / (1024.0 * 1024.0)
-                p = int(pids_fp.read_text(encoding="utf-8").strip())
-                self.current_mem_mib = m
-                if m > self.peak_mem_mib:
-                    self.peak_mem_mib = m
-                if p > self.peak_pids:
-                    self.peak_pids = p
-            except OSError:
-                pass
-            if tick % 5 == 0:
+            with self._sample_lock:
                 if baseline is not self._before_root:
                     baseline = self._before_root
                     prev_usec = baseline.get("cpu_stat", {}).get("usage_usec")
-                    prev_psi = baseline.get("cpu_pressure", {}).get("some", {}).get("total_usec")
-                    prev_t = prev_psi_t = self._start_s
-                    first_cores = first_psi = True
-                now_t = time.monotonic()
+                    prev_t = self._start_s
+                    first_cores = True
+                    cpu_psi = _PressureWindow(
+                        baseline.get("cpu_pressure", {}).get("some", {}).get("total_usec"), prev_t)
+                    mem_psi = _PressureWindow(
+                        baseline.get("memory_pressure", {}).get("some", {}).get("total_usec"), prev_t)
+                    inactive_file_bytes = baseline.get("memory_stat", {}).get("inactive_file", 0)
+                if tick % 5 == 0:
+                    inactive_file_bytes = self._read_inactive_file()
+                self._sample_memory(inactive_file_bytes)
                 try:
-                    cur_usec = read_kv_int(cstat_fp)["usage_usec"]
-                    if prev_usec is not None:
-                        dt = max(1e-3, now_t - prev_t)
-                        cores = max(0.0, (cur_usec - prev_usec) / 1e6 / dt)
-                        self.peak_active_cores_250ms = max(self.peak_active_cores_250ms, cores)
-                        self.live_active_cores = cores if first_cores else 0.5 * (self.live_active_cores + cores)
-                        first_cores = False
-                    prev_usec = cur_usec
-                    prev_t = now_t
-                except (OSError, KeyError):
+                    self.peak_pids = max(self.peak_pids, int(pids_fp.read_text()))
+                except (OSError, ValueError):
                     pass
-                try:
-                    cur_psi = read_psi(psi_fp)["some"]["total_usec"]
-                    if prev_psi is not None:
-                        dt = max(1e-3, now_t - prev_psi_t)
-                        ratio = max(0.0, min(1.0, (cur_psi - prev_psi) / 1e6 / dt))
-                        self.live_cpu_psi_ratio = ratio if first_psi else 0.5 * (self.live_cpu_psi_ratio + ratio)
-                        first_psi = False
-                    prev_psi = cur_psi
-                    prev_psi_t = now_t
-                except (OSError, KeyError):
-                    pass
+                if tick % 5 == 0:
+                    now_t = time.monotonic()
+                    try:
+                        cur_usec = read_kv_int(cstat_fp)["usage_usec"]
+                        if prev_usec is not None:
+                            dt = max(1e-3, now_t - prev_t)
+                            cores = max(0.0, (cur_usec - prev_usec) / 1e6 / dt)
+                            self.peak_active_cores_250ms = max(self.peak_active_cores_250ms, cores)
+                            self.live_active_cores = cores if first_cores else 0.5 * (self.live_active_cores + cores)
+                            first_cores = False
+                        prev_usec = cur_usec
+                        prev_t = now_t
+                    except (OSError, KeyError):
+                        pass
+                    self.live_cpu_psi_ratio = cpu_psi.sample(cpu_psi_fp, now_t)
+                    self.live_mem_psi_ratio = mem_psi.sample(mem_psi_fp, now_t)
+                    self._update_heavy_memory_high()
             if tick % 10 == 0:
                 esc = self.domain.verify_no_escapes()
                 if esc:

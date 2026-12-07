@@ -66,8 +66,7 @@ class AdaptiveParallelGate:
       - Low concurrency (1 lone agent on 16c): allocates full `p = heavy_budget` (zero negative optimization).
       - High concurrency (8+ agents colliding): bounds concurrent heavy workers to `k_cap` and divides
         `effective_tokens // peers` so total active threads stay ~1:1 with physical cores.
-      - Tight memory (`memory.current / memory.max >= 0.65`): smoothly throttles both `k_cap` and `p`
-        and applies admission backpressure so concurrent builds never trigger OOM-kill.
+      - Tight memory: bounds concurrency and workers using working-set headroom and memory PSI.
     """
 
     def __init__(
@@ -171,6 +170,23 @@ class AdaptiveParallelGate:
                 best_ticket = tk
         return best_ticket == ticket
 
+    @staticmethod
+    def _memory_worker_cap(
+        avail_mib: float, est_mem_mib: float, est_cores: float, mem_max_mib: float,
+        committed_mib: float, mem_stress: bool,
+    ) -> int:
+        per_worker_mib = max(64.0, est_mem_mib / max(1.0, est_cores))
+        strict_headroom = max(per_worker_mib, min(avail_mib, 0.88 * mem_max_mib - committed_mib))
+        strict_cap = int(strict_headroom // per_worker_mib)
+        if mem_stress:
+            return strict_cap
+        cap = 2
+        if avail_mib >= 4.0 * max(160.0, est_mem_mib):
+            cap = max(2, int(avail_mib // max(128.0, est_mem_mib)))
+        if mem_max_mib < 4096 or avail_mib < 2.0 * est_mem_mib:
+            cap = min(cap, strict_cap)
+        return cap
+
     def acquire(
         self,
         agent_id: str,
@@ -183,6 +199,7 @@ class AdaptiveParallelGate:
         est_mem_mib: float = 0.0,
         mem_max_mib: float = 0.0,
         cpu_pressure_fn: Callable[[], tuple[float, float]] | None = None,
+        mem_psi_fn: Callable[[], float] | None = None,
     ) -> int:
         """Wait in Aging-SJF order until memory & slot budget allow admission; return aligned `p`."""
         clamped_est = max(0.0, float(est_exec_s))
@@ -204,15 +221,42 @@ class AdaptiveParallelGate:
                     heavy_budget = max(1, int(budget_fn()))
                     mem_ratio = float(mem_ratio_fn())
                     now = time.monotonic()
-                    cur_mib = mem_ratio * mem_max_mib
-                    projected_ratio = mem_ratio
-                    if has_mem_estimate and (mem_ratio >= 0.45 or est_mem_mib / mem_max_mib >= 0.15):
-                        projected_ratio = min(1.0, (cur_mib + 0.5 * self._reserved_mem_mib + est_mem_mib) / mem_max_mib)
-                    eff_mem_ratio = max(mem_ratio, projected_ratio)
+                    mem_psi = max(0.0, float(mem_psi_fn())) if mem_psi_fn is not None else 0.0
+                    eff_mem_ratio = mem_ratio
+                    predictive_mem_block = False
+                    if has_mem_estimate:
+                        # On large swap=0 domains (>=4 GiB), account for full reservation plus a per-build
+                        # spike floor so optimistic cold priors (e.g. 128 MiB) cannot admit bursts past memory.max.
+                        large_domain = mem_max_mib >= 4096.0
+                        needed_mib = max(280.0, est_mem_mib) if (large_domain and tier != "heavy_serial") else est_mem_mib
+                        reserved_eff = (
+                            max(self._reserved_mem_mib, self._active * 280.0)
+                            if (large_domain and tier != "heavy_serial")
+                            else (self._reserved_mem_mib if large_domain else 0.5 * self._reserved_mem_mib)
+                        )
+                        committed_mib = mem_ratio * mem_max_mib + reserved_eff
+                        safety_floor_mib = min(768.0, 0.06 * mem_max_mib)
+                        avail_mib = mem_max_mib - safety_floor_mib - committed_mib
+                        projected_ratio = mem_ratio
+                        if mem_ratio >= 0.45 or needed_mib / mem_max_mib >= 0.15:
+                            projected_ratio = min(1.0, (committed_mib + needed_mib) / mem_max_mib)
+                        eff_mem_ratio = max(mem_ratio, projected_ratio)
+                        mem_stress = mem_psi >= 0.05 or avail_mib < needed_mib or mem_ratio >= 0.94
+                        predictive_mem_block = self._active >= 1 and (
+                            avail_mib < needed_mib or (projected_ratio >= 0.90 and (mem_stress or avail_mib < 256.0))
+                            or mem_psi >= 0.10 or mem_ratio >= 0.95
+                        )
+                    elif mem_psi >= 0.10:
+                        eff_mem_ratio = max(eff_mem_ratio, 0.88)
                     prelim_m_scale = memory_backpressure_scale(eff_mem_ratio) if self.enable_memory_backpressure else 1.0
                     self._update_psi_scale_locked(now, prelim_m_scale, cpu_pressure_fn)
                     eff_tokens, k_cap, m_scale = self._effective_limits(heavy_budget, eff_mem_ratio)
-                    predictive_mem_block = has_mem_estimate and self._active >= 1 and projected_ratio >= 0.90
+                    if has_mem_estimate and m_scale < 1.0 and not mem_stress:
+                        extra_slots = int(avail_mib // max(160.0, needed_mib))
+                        base_k = max(self.max_slots, int(round(heavy_budget * 0.70)))
+                        headroom_k = max(1, min(base_k, self._active + extra_slots))
+                        k_cap = max(k_cap, headroom_k)
+                        eff_tokens = max(eff_tokens, min(heavy_budget, k_cap * 2))
                     if (m_scale < 1.0 or predictive_mem_block) and not noted_bp:
                         self.backpressure_events += 1
                         noted_bp = True
@@ -235,11 +279,15 @@ class AdaptiveParallelGate:
                         # Under normal memory, keep `p >= 2` (never serial `-j1`) while scaling 1->16, 2->8, 4->4, 8+->2.
                         if m_scale < 1.0:
                             rem = max(1, eff_tokens - self._allocated_tokens)
-                            fair_p = max(1, min(rem, eff_tokens // peers, max(1, round(est_cores))))
+                            if has_mem_estimate and not mem_stress and avail_mib >= 2.0 * max(160.0, est_mem_mib):
+                                p_div = min(peers, max(1, eff_tokens // 2))
+                                fair_p = max(1, min(rem, eff_tokens // p_div, max(1, round(est_cores))))
+                            else:
+                                fair_p = max(1, min(rem, eff_tokens // peers, max(1, round(est_cores))))
                             if has_mem_estimate:
-                                per_worker_mib = max(64.0, est_mem_mib / max(1.0, est_cores))
-                                headroom_mib = max(per_worker_mib, 0.88 * mem_max_mib - cur_mib - 0.5 * self._reserved_mem_mib)
-                                fair_p = min(fair_p, max(1, int(headroom_mib // per_worker_mib)))
+                                fair_p = min(fair_p, self._memory_worker_cap(
+                                    avail_mib, est_mem_mib, est_cores, mem_max_mib, committed_mib, mem_stress,
+                                ))
                         else:
                             p_div = min(peers, max(1, eff_tokens // 2))
                             fair_p = max(1, eff_tokens // p_div)
@@ -325,6 +373,8 @@ class AgentOSRuntime:
             memory_max_gib=memory_max_gib,
             pids_max=pids_max,
             prefix=prefix,
+            # With swap=0, memory.high throttles anonymous allocations without reclaiming them and can live-lock.
+            enable_memory_high=False,
         )
         self.predictor = PreExecPredictor()
         self.macro = MacroBudgetController(
@@ -391,20 +441,28 @@ class AgentOSRuntime:
         if not pred_heavy:
             return "fast", self.domain.fast_lane, None, 0, self.enable_reactive_fallback
 
-        if scaling_class == "true_parallel" or tier in ("aligned_burst", "heavy_parallel"):
+        serial = scaling_class == "low_parallel" or tier == "heavy_serial"
+        gate_serial = serial and self.enable_memory_backpressure and est_mem_mib >= 128.0 and (
+            self.telemetry.live_mem_ratio(fresh=False) >= 0.88 or self.telemetry.live_mem_psi() >= 0.05
+        )
+        if gate_serial or scaling_class == "true_parallel" or tier in ("aligned_burst", "heavy_parallel"):
             p_tokens = self.parallel_gate.acquire(
                 agent_id=req.agent_id,
                 budget_fn=self.macro.current_heavy_budget,
                 mem_ratio_fn=lambda: self.telemetry.live_mem_ratio(fresh=True),
                 est_exec_s=est_exec_s,
-                est_cores=est_cores, tier=tier or "heavy_parallel",
+                est_cores=1.0 if gate_serial else est_cores,
+                tier="heavy_serial" if gate_serial else tier or "heavy_parallel",
                 est_mem_mib=est_mem_mib, mem_max_mib=self.telemetry.mem_max_mib,
                 cpu_pressure_fn=self.telemetry.live_cpu_pressure,
+                mem_psi_fn=self.telemetry.live_mem_psi,
             )
+            if gate_serial:
+                return "heavy_shared", self.domain.heavy_shared, 1 if self.enable_alignment else None, p_tokens, False
             aligned_p = p_tokens if self.enable_alignment else None
             return "heavy_parallel", self.domain.heavy_shared, aligned_p, p_tokens, False
 
-        # Low-parallel heavy call: cap thread pool to 1 (saves 60-80% CPU spin) without artificial slot blocking
+        # Low-parallel heavy calls bypass admission while memory is healthy.
         aligned_p = 1 if self.enable_alignment else None
         return "heavy_shared", self.domain.heavy_shared, aligned_p, 0, False
 
