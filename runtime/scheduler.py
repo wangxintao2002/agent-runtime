@@ -84,6 +84,7 @@ class AdaptiveParallelGate:
         self.aging_rate = max(0.0, float(aging_rate))
 
         self._cond = threading.Condition()
+        self._closed = False
         self._active = 0
         self._waiting = 0
         self._allocated_tokens = 0
@@ -117,20 +118,48 @@ class AdaptiveParallelGate:
         # Count distinct non-LLM-waiting recent heavy agents
         return max(1, sum(1 for aid in self._recent_agents if aid not in self._llm_waiting))
 
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
+
     def _update_psi_scale_locked(
-        self, now: float, m_scale: float, cpu_pressure_fn: Callable[[], tuple[float, float]] | None,
+        self,
+        now: float,
+        m_scale: float,
+        cpu_pressure_fn: Callable[[], tuple[float, float]] | None,
+        *,
+        allow_bps_expand: bool = True,
     ) -> None:
         if m_scale < 1.0:
             self._psi_scale = min(1.0, self._psi_scale)
             return
+        if not allow_bps_expand and self._psi_scale > 1.25:
+            self._psi_scale = 1.25
         if cpu_pressure_fn is None or now - self._last_psi_update_s < 0.25:
             return
+        elapsed = max(0.0, now - self._last_psi_update_s) if self._last_psi_update_s > 0.0 else 0.0
         self._last_psi_update_s = now
+        # Decay expanded concurrency smoothly back toward 1.0x after idle gaps so a fresh CPU-bound wave starts clean.
+        if self._psi_scale > 1.0 and self._active == 0 and elapsed >= 1.0:
+            self._psi_scale = max(1.0, self._psi_scale - 0.25 * elapsed)
         active_cores, cpu_psi = cpu_pressure_fn()
-        if cpu_psi < 0.35 and active_cores < 0.90 * self.total_cpus and self._waiting > 0:
-            self._psi_scale = min(1.25, self._psi_scale + 0.08)
-        elif cpu_psi > 0.78 and active_cores >= 0.88 * self.total_cpus:
-            self._psi_scale = max(0.75, self._psi_scale * 0.92)
+        if cpu_psi < 0.55 and self._waiting > 0:
+            # Work-conserving Bounded Processor Sharing under genuinely abundant memory:
+            # Only widen above 1.25x when memory headroom safely supports expanded concurrency
+            # (allow_bps_expand=True) and kernel PSI confirms CPU is NOT thrashing (cpu_psi < 0.55).
+            if allow_bps_expand and self._active >= self.max_slots:
+                step = 0.30 if (cpu_psi < 0.35 and active_cores < 0.85 * self.total_cpus) else 0.15
+                self._psi_scale = min(2.80, self._psi_scale + step)
+            elif cpu_psi < 0.35 and active_cores < 0.85 * self.total_cpus and self._psi_scale < 1.25:
+                self._psi_scale = min(1.25, self._psi_scale + 0.08)
+            elif self._psi_scale < 1.0:
+                self._psi_scale = min(1.0, self._psi_scale + 0.04)
+        elif active_cores >= 0.88 * self.total_cpus and (
+            cpu_psi > 0.78 or (self._psi_scale > 1.25 and cpu_psi > 0.65)
+        ):
+            factor = 0.85 if self._psi_scale > 1.25 else 0.92
+            self._psi_scale = max(0.75, self._psi_scale * factor)
         elif cpu_psi <= 0.60 and self._psi_scale < 1.0 and self._waiting > 0:
             self._psi_scale = min(1.0, self._psi_scale + 0.04)
 
@@ -142,7 +171,8 @@ class AdaptiveParallelGate:
         two_core_cap = max(1, eff_tokens // 2)
         if m_scale >= 0.99:
             base_k = max(self.max_slots, int(round(budget * 0.70)))
-            k_cap = max(self.max_slots, min(budget, int(round(base_k * self._psi_scale))))
+            max_k = budget * 3 if self._psi_scale > 1.25 else budget
+            k_cap = max(self.max_slots, min(max_k, int(round(base_k * self._psi_scale))))
         elif m_scale >= 0.70:
             k_cap = max(1, min(self.max_slots, two_core_cap, int(round(self.max_slots * 0.75))))
         elif m_scale >= 0.40:
@@ -218,12 +248,16 @@ class AdaptiveParallelGate:
             noted_pred_bp = False
             try:
                 while True:
+                    if self._closed:
+                        return 1
                     heavy_budget = max(1, int(budget_fn()))
                     mem_ratio = float(mem_ratio_fn())
                     now = time.monotonic()
                     mem_psi = max(0.0, float(mem_psi_fn())) if mem_psi_fn is not None else 0.0
                     eff_mem_ratio = mem_ratio
                     predictive_mem_block = False
+                    mem_safe_k: int | None = None
+                    allow_bps_expand = mem_psi < 0.01
                     if has_mem_estimate:
                         # On large swap=0 domains (>=4 GiB), account for full reservation plus a per-build
                         # spike floor so optimistic cold priors (e.g. 128 MiB) cannot admit bursts past memory.max.
@@ -242,15 +276,35 @@ class AdaptiveParallelGate:
                             projected_ratio = min(1.0, (committed_mib + needed_mib) / mem_max_mib)
                         eff_mem_ratio = max(mem_ratio, projected_ratio)
                         mem_stress = mem_psi >= 0.05 or avail_mib < needed_mib or mem_ratio >= 0.94
+                        # Scale-invariant physical memory bound for expanding above base concurrency:
+                        # only expand while projected headroom below the healthy 0.65 watermark fits
+                        # additional jobs with a 2x spike safety factor (zero hardcoded GiB constants).
+                        healthy_headroom_mib = 0.65 * mem_max_mib - committed_mib
+                        extra_safe_slots = (
+                            int(healthy_headroom_mib // max(320.0, 2.0 * needed_mib))
+                            if healthy_headroom_mib > 0.0 else 0
+                        )
+                        mem_safe_k = self._active + extra_safe_slots
+                        allow_bps_expand = allow_bps_expand and not mem_stress and extra_safe_slots > 0
                         predictive_mem_block = self._active >= 1 and (
                             avail_mib < needed_mib or (projected_ratio >= 0.90 and (mem_stress or avail_mib < 256.0))
                             or mem_psi >= 0.10 or mem_ratio >= 0.95
                         )
                     elif mem_psi >= 0.10:
                         eff_mem_ratio = max(eff_mem_ratio, 0.88)
+                    elif mem_max_mib > 0.0:
+                        healthy_headroom_mib = (0.65 - mem_ratio) * mem_max_mib
+                        extra_safe_slots = int(healthy_headroom_mib // 560.0) if healthy_headroom_mib > 0.0 else 0
+                        mem_safe_k = self._active + extra_safe_slots
+                        allow_bps_expand = allow_bps_expand and extra_safe_slots > 0
                     prelim_m_scale = memory_backpressure_scale(eff_mem_ratio) if self.enable_memory_backpressure else 1.0
-                    self._update_psi_scale_locked(now, prelim_m_scale, cpu_pressure_fn)
+                    self._update_psi_scale_locked(
+                        now, prelim_m_scale, cpu_pressure_fn, allow_bps_expand=allow_bps_expand,
+                    )
                     eff_tokens, k_cap, m_scale = self._effective_limits(heavy_budget, eff_mem_ratio)
+                    if mem_safe_k is not None and m_scale >= 0.99 and self._psi_scale > 1.25:
+                        base_k = max(self.max_slots, int(round(heavy_budget * 0.70)))
+                        k_cap = min(k_cap, max(base_k, mem_safe_k))
                     if has_mem_estimate and m_scale < 1.0 and not mem_stress:
                         extra_slots = int(avail_mib // max(160.0, needed_mib))
                         base_k = max(self.max_slots, int(round(heavy_budget * 0.70)))
@@ -486,7 +540,7 @@ class AgentOSRuntime:
     def prepare_external_command(self, call_key: str, directory: Path, target: Path | None, command: str,
                                  aligned_p: int | None, allow_demote: bool) -> tuple[str, Path, Path]:
         stem = uuid.uuid4().hex
-        pidfile, cpufile = directory / f"{stem}.pid", directory / f"{stem}.cpu"
+        pidfile, cpufile, scriptfile = directory / f"{stem}.pid", directory / f"{stem}.cpu", directory / f"{stem}.sh"
         lines = []
         if target is not None:
             lines.append(f"echo $$ > {shlex.quote(str(target / 'cgroup.procs'))} 2>/dev/null || true")
@@ -497,8 +551,12 @@ class AgentOSRuntime:
         elif self.enable_alignment and target == self.domain.fast_lane:
             lines.extend(f"export {k}={shlex.quote(v)}" for k, v in align_fast_lane_environment({}).items())
         lines.append(command_metrics_script(command, cpufile))
+        # Write the wrapped script to a private file instead of inline `bash -c '<multiline>'` so
+        # multi-line heredocs & single-quoted commands never trigger host CLI parser stalls.
+        directory.mkdir(parents=True, exist_ok=True)
+        scriptfile.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.reactive.register_external_pidfile(call_key, pidfile, allow_demote=allow_demote)
-        return "setsid -w bash -c " + shlex.quote("\n".join(lines)), pidfile, cpufile
+        return "setsid -w bash " + shlex.quote(str(scriptfile)), pidfile, cpufile
 
     def finish_external_command(self, call_key: str, pidfile: Path, cpufile: Path | None):
         mon = self.reactive.unregister_external(call_key)
@@ -506,7 +564,7 @@ class AgentOSRuntime:
             wall, cpu = parse_cmd_metrics_file(cpufile) if cpufile is not None else (None, None)
             return mon, wall, cpu
         finally:
-            paths = [pidfile]
+            paths = [pidfile, pidfile.with_suffix(".sh")]
             if cpufile is not None:
                 paths.extend((cpufile, Path(str(cpufile) + ".start")))
             for path in paths:
@@ -664,6 +722,7 @@ class AgentOSRuntime:
         if self._closed:
             return {}
         self._closed = True
+        self.parallel_gate.close()
         self.reactive.stop()
         self.macro.stop()
         tel = self.telemetry.stop()

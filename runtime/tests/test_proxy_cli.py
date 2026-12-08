@@ -4,6 +4,7 @@ from __future__ import annotations
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import shlex
 import sys
 import threading
 import time
@@ -67,8 +68,10 @@ class TestLiveProxyAndHooks(unittest.TestCase):
             with urllib.request.urlopen(pre_req, timeout=2.0) as r:
                 decision = json.loads(r.read().decode("utf-8"))
             updated = decision["hookSpecificOutput"]["updatedInput"]["command"]
-            self.assertIn("ninja -j4", updated)
-            self.assertIn("cgroup.procs", updated)
+            self.assertTrue(updated.startswith("setsid -w bash "))
+            script_text = Path(shlex.split(updated)[-1]).read_text(encoding="utf-8")
+            self.assertIn("ninja -j4", script_text)
+            self.assertIn("cgroup.procs", script_text)
 
             # Release via PostToolUse
             post_req = urllib.request.Request(

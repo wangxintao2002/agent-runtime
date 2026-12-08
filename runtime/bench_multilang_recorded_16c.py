@@ -81,6 +81,7 @@ def run_trial(
     live_slots: int | None = None,
     order_seed: int = 0,
     steady_end_rank: int | None = None,
+    agent_timeout_s: float = 360.0,
 ) -> dict[str, Any]:
     if mode == "baseline_claude_unmanaged":
         policy_id = "os_shared"
@@ -170,7 +171,7 @@ def run_trial(
                 tmp_d = work_root / "tmp"
                 work_root.mkdir(parents=True, exist_ok=True)
                 tmp_d.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(task["source_dir"] / "workspace_initial", ws)
+                shutil.copytree(task["source_dir"] / "workspace_initial", ws, symlinks=True)
 
                 sid = f"ml_{idx:02d}_{fam}"
                 turns = build_recorded_turns(task["source_dir"], ws, delay_scale=delay_scale)
@@ -200,6 +201,21 @@ def run_trial(
                         "TMPDIR": str(tmp_d),
                         "GOCACHE": str(gocache_dir),
                         "CARGO_NET_OFFLINE": "true",
+                        **{
+                            k: os.environ[k]
+                            for k in (
+                                "CARGO_HOME",
+                                "RUSTUP_HOME",
+                                "GOMODCACHE",
+                                "GOPROXY",
+                                "PYTHONNOUSERSITE",
+                                "MPLBACKEND",
+                                "NPM_CONFIG_UPDATE_NOTIFIER",
+                                "NPM_CONFIG_OFFLINE",
+                                "BABEL_DISABLE_CACHE",
+                            )
+                            if os.environ.get(k)
+                        },
                     },
                     "prompt": task["prompt"],
                     "arrival_s": arrival_s,
@@ -261,7 +277,7 @@ def run_trial(
                         session_url=item["sess_url"],
                         prompt=item["prompt"],
                         extra_env=item["env"],
-                        timeout_s=360.0,
+                        timeout_s=agent_timeout_s,
                     )
                 finally:
                     gw.cleanup_session(item["sid"])
@@ -450,6 +466,12 @@ def main() -> None:
     p.add_argument("--copies", type=int, default=1)
     p.add_argument("--delay-scale", type=float, default=0.05)
     p.add_argument("--memory-max-gib", type=float, default=48.0)
+    p.add_argument("--agent-timeout-s", type=float, default=360.0)
+    p.add_argument(
+        "--family-counts",
+        default=None,
+        help="Optional skewed mix spec like 'mswe_go=24,mswe_rust=24,mswe_js=24,mswe_c_cpp=8,swe_py=8,bcb_py=8'",
+    )
     p.add_argument("--blind-auto", action="store_true", help="Zero-label mode: every session uses task_group='auto' in fast_lane")
     p.add_argument("--out", type=Path, default=ROOT / "runtime" / "out" / "multilang_recorded_16c")
     args = p.parse_args()
@@ -460,6 +482,29 @@ def main() -> None:
     claude_ver = subprocess.check_output([claude_bin, "--version"], text=True).strip()
     cpus = parse_cpu_range(args.cpus)
     ml_tasks = load_recorded_multilang_tasks(args.recording_dir)
+    if args.family_counts:
+        by_fam: dict[str, list[dict[str, Any]]] = {}
+        for t in sorted(ml_tasks, key=lambda x: x["task_id"]):
+            by_fam.setdefault(t["family"], []).append(t)
+        selected: list[dict[str, Any]] = []
+        for item in args.family_counts.split(","):
+            item = item.strip()
+            if not item:
+                continue
+            fam, raw_n = item.split("=", 1)
+            fam = fam.strip()
+            want = int(raw_n.strip())
+            pool = by_fam.get(fam, [])
+            if not pool:
+                raise ValueError(f"Family '{fam}' not found in {args.recording_dir} (available: {sorted(by_fam)})")
+            for k in range(want):
+                base_t = pool[k % len(pool)]
+                dup = k // len(pool)
+                selected.append({
+                    **base_t,
+                    "task_id": base_t["task_id"] if dup == 0 else f"{base_t['task_id']}_d{dup}",
+                })
+        ml_tasks = selected
     bcb_raw = [t for t in select_corpus_tasks(DEFAULT_QUALIFIED, n_per_family=args.n_bcb) if t["family"] == "bcb"][:args.n_bcb] if args.n_bcb > 0 else []
     swe_raw = [t for t in select_corpus_tasks(DEFAULT_QUALIFIED, n_per_family=args.n_swe) if t["family"] == "swe"][:args.n_swe] if args.n_swe > 0 else []
     extra_raw = bcb_raw + swe_raw
@@ -491,6 +536,7 @@ def main() -> None:
                 claude_bin=claude_bin,
                 copies=args.copies,
                 blind_auto=args.blind_auto,
+                agent_timeout_s=args.agent_timeout_s,
             )
             trials.append(res)
             print(

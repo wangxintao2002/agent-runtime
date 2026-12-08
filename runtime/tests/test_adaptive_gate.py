@@ -352,6 +352,136 @@ class TestAdaptiveParallelGate(unittest.TestCase):
             admit(1.76, 0.7)
             self.assertEqual(gate.snapshot()["psi_scale"], 1.)
 
+    def test_work_conserving_expansion_under_sleeping_slot_holders_and_saturation_backoff(self) -> None:
+        gate = AdaptiveParallelGate(8, 16)
+        pressure = Mock(return_value=(6.0, 0.12))  # 10 cores idle while slots are full of sleeping/IO holders
+        held: list[int] = []
+        with patch("runtime.scheduler.time.monotonic") as clock:
+            t = 1.0
+            clock.return_value = t
+            # Fill base slots
+            for i in range(11):
+                held.append(gate.acquire(f"h{i}", lambda: 16, lambda: 0.2, cpu_pressure_fn=pressure))
+            # Advance ticks while slots are >= max_slots and CPU is under-utilized
+            for _ in range(6):
+                t += 0.3
+                clock.return_value = t
+                p = gate.acquire("extra", lambda: 16, lambda: 0.2, cpu_pressure_fn=pressure)
+                held.append(p)
+            # Concurrency expanded above budget=16 (up to 2*budget) while keeping p>=2
+            self.assertGreater(gate._effective_limits(16, 0.2)[1], 16)
+            self.assertGreater(gate.snapshot()["psi_scale"], 1.25)
+            # Saturation immediately contracts psi_scale back down
+            before_sat = gate.snapshot()["psi_scale"]
+            pressure.return_value = (15.5, 0.72)
+            t += 0.3
+            clock.return_value = t
+            with gate._cond:
+                gate._waiting = 1
+                gate._update_psi_scale_locked(t, 1.0, pressure)
+                gate._waiting = 0
+            self.assertLess(gate.snapshot()["psi_scale"], before_sat)
+            # Memory pressure immediately clamps psi_scale to <= 1.0
+            t += 0.3
+            clock.return_value = t
+            with gate._cond:
+                gate._update_psi_scale_locked(t, 0.75, pressure)
+            self.assertLessEqual(gate.snapshot()["psi_scale"], 1.0)
+            for p in held:
+                gate.release(p)
+            # Idle decay returns psi_scale toward 1.0 when _active == 0 after idle gap
+            with gate._cond:
+                gate._psi_scale = 1.9
+                gate._last_psi_update_s = t
+                gate._waiting = 0
+                gate._update_psi_scale_locked(t + 5.0, 1.0, pressure)
+            self.assertEqual(gate.snapshot()["psi_scale"], 1.0)
+
+    def test_bps_expansion_scale_invariant_memory_bound_and_close_unblocks_waiters(self) -> None:
+        pressure = Mock(return_value=(4.0, 0.10))
+        # 1. Small 16 GiB host with light resident usage (2 GiB = 12.5%) MUST still allow BPS expansion!
+        gate_small = AdaptiveParallelGate(4, 8)
+        held_s: list[int] = []
+        with patch("runtime.scheduler.time.monotonic") as clock:
+            t = 1.0
+            for i in range(8):
+                t += 0.3
+                clock.return_value = t
+                held_s.append(gate_small.acquire(
+                    f"s{i}", lambda: 8, lambda: 0.125,
+                    est_mem_mib=280.0, mem_max_mib=16 * 1024.0, cpu_pressure_fn=pressure,
+                ))
+            self.assertGreater(gate_small.snapshot()["psi_scale"], 1.25)
+            for p in held_s:
+                gate_small.release(p, reserved_mem_mib=280.0)
+
+        # 2. Tight 20 GiB domain near 0.65 committed boundary clamps expansion, while 96 GiB expands freely.
+        gate = AdaptiveParallelGate(8, 16)
+        held: list[int] = []
+        with patch("runtime.scheduler.time.monotonic") as clock:
+            t = 1.0
+            for i in range(11):
+                t += 0.3
+                clock.return_value = t
+                # At 49% (10035 MiB) + 10*280 MiB (2800 MiB) -> committed = 12835 MiB vs 0.65*20 = 13312 MiB:
+                # m_scale stays 1.0 (projected=0.64 < 0.65) yet headroom (477 MiB) < 2*280 MiB, so extra_safe_slots == 0!
+                ratio = 0.25 if i < 8 else 0.49
+                held.append(gate.acquire(
+                    f"t{i}", lambda: 16, lambda r=ratio: r,
+                    est_mem_mib=280.0, mem_max_mib=20 * 1024.0, cpu_pressure_fn=pressure,
+                ))
+            self.assertLessEqual(gate.snapshot()["psi_scale"], 1.25)
+            for i in range(3):
+                t += 0.3
+                clock.return_value = t
+                held.append(gate.acquire(
+                    f"b{i}", lambda: 16, lambda: 0.25,
+                    est_mem_mib=280.0, mem_max_mib=96 * 1024.0, cpu_pressure_fn=pressure,
+                ))
+            self.assertGreater(gate.snapshot()["psi_scale"], 1.25)
+            for p in held:
+                gate.release(p, reserved_mem_mib=280.0)
+
+        # 3. close() immediately unblocks a waiting thread cleanly.
+        gate2 = AdaptiveParallelGate(1, 2)
+        p0 = gate2.acquire("h0", lambda: 2, lambda: 0.90)
+        done = threading.Event()
+        def waiter():
+            gate2.acquire("w0", lambda: 2, lambda: 0.90)
+            done.set()
+        th = threading.Thread(target=waiter, daemon=True)
+        th.start()
+        self.assertFalse(done.wait(0.08))
+        gate2.close()
+        self.assertTrue(done.wait(1.0))
+        gate2.release(p0)
+
+    def test_prepare_external_command_uses_script_file_and_cleans_up(self) -> None:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from runtime.scheduler import AgentOSRuntime
+
+        rt = object.__new__(AgentOSRuntime)
+        rt.enable_alignment = False
+        rt.domain = Mock(fast_lane=Path("/nonexistent"))
+        rt.reactive = Mock()
+        rt.reactive.unregister_external.return_value = {"demoted": False, "sampled": False, "peak_pids": 1, "peak_mem_mib": 0.0}
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            multiline_cmd = "cat <<'EOF'\nhello 'world'\nEOF"
+            wrapped, pidfile, cpufile = rt.prepare_external_command("k1", d, None, multiline_cmd, None, False)
+            self.assertTrue(wrapped.startswith("setsid -w bash "))
+            self.assertNotIn("<<'EOF'", wrapped)
+            sf = pidfile.with_suffix(".sh")
+            self.assertTrue(sf.is_file())
+            cp = subprocess.run(["bash", "-c", wrapped], capture_output=True, text=True, check=True)
+            self.assertEqual(cp.stdout.strip(), "hello 'world'")
+            _, wall, cpu = rt.finish_external_command("k1", pidfile, cpufile)
+            self.assertIsNotNone(wall)
+            self.assertFalse(sf.exists())
+            self.assertFalse(pidfile.exists())
+
     def test_projected_memory_caps_workers_blocks_peer_and_allows_solo_progress(self) -> None:
         gate = AdaptiveParallelGate(8, 16)
 

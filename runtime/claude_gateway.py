@@ -252,7 +252,15 @@ class AgentOSClaudeGateway:
 
                 if sub == "/hooks":
                     resp = gw._handle_hook(sess, payload)
-                    self._send_json(200, resp)
+                    try:
+                        self._send_json(200, resp)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        # If Claude CLI timed out and closed the HTTP hook socket while waiting
+                        # in admission, immediately release the slot/memory reservation so no
+                        # gate token can ever leak!
+                        if str(payload.get("hook_event_name", "")) == "PreToolUse":
+                            call_key = f"{sess.session_id}:{payload.get('tool_use_id', '')}"
+                            gw._finalize_call(call_key, failed=True)
                     return
 
                 if sub == "/anthropic/v1/messages/count_tokens":
@@ -294,6 +302,7 @@ class AgentOSClaudeGateway:
             self.rt.exit_llm_wait(sess.agent_id)
 
     def close(self) -> None:
+        self.rt.parallel_gate.close()
         with self._lock:
             stale_cids = list(self._active_calls.keys())
         for cid in stale_cids:
