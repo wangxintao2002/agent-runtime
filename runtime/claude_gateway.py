@@ -94,13 +94,39 @@ class SessionSpec:
     turns: list[list[tuple[float, bytes]]]
     delay_scale: float = 1.0
     turn_idx: int = 0
+    token_count_responses: list[tuple[float, bytes]] = field(default_factory=list)
+    token_count_idx: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
     extra_requests: int = 0
 
 
+def build_recorded_token_counts(source_dir: Path, delay_scale: float = 1.0) -> list[tuple[float, bytes]]:
+    """Load real recorded `/anthropic/v1/messages/count_tokens` responses and latencies for 1:1 replay."""
+    source_resolved = source_dir.resolve(strict=True)
+    folders = sorted((source_resolved / "requests").glob("[0-9][0-9][0-9][0-9]"))
+    out: list[tuple[float, bytes]] = []
+    for folder in folders:
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        req_path = str(meta.get("path", "")).split("?")[0]
+        if req_path != "/anthropic/v1/messages/count_tokens":
+            continue
+        start_s = float(meta.get("start_s", 0.0))
+        end_s = float(meta.get("end_s", start_s))
+        delay_s = max(0.0, (end_s - start_s) * delay_scale)
+        raw = (folder / "response.bin").read_bytes()
+        out.append((delay_s, raw))
+    return out
+
+
 def build_recorded_turns(source_dir: Path, workspace: Path, delay_scale: float = 1.0) -> list[list[tuple[float, bytes]]]:
-    """Load real recorded `/anthropic/v1/messages` SSE turns from a 537-corpus task directory."""
-    original_ws = source_dir.resolve(strict=True) / "workspace"
+    """Load real recorded `/anthropic/v1/messages` SSE turns from a recorded task directory."""
+    source_resolved = source_dir.resolve(strict=True)
+    original_ws = source_resolved / "workspace"
+    meta_path = source_resolved / "metadata.json"
+    if meta_path.is_file():
+        recorded_ws = json.loads(meta_path.read_text(encoding="utf-8")).get("recorded_workspace")
+        if recorded_ws:
+            original_ws = Path(str(recorded_ws))
     workspace = workspace.resolve()
     folders = sorted((source_dir / "requests").glob("[0-9][0-9][0-9][0-9]"))
     turns: list[list[tuple[float, bytes]]] = []
@@ -264,7 +290,7 @@ class AgentOSClaudeGateway:
                     return
 
                 if sub == "/anthropic/v1/messages/count_tokens":
-                    self._send_json(200, {"input_tokens": 128})
+                    gw._handle_count_tokens(self, sess)
                     return
 
                 if sub == "/anthropic/v1/messages":
@@ -317,6 +343,28 @@ class AgentOSClaudeGateway:
         try:
             self._pid_dir.rmdir()
         except OSError:
+            pass
+
+    def _handle_count_tokens(self, handler: BaseHTTPRequestHandler, sess: SessionSpec) -> None:
+        with sess.lock:
+            idx = sess.token_count_idx
+            sess.token_count_idx += 1
+            entry = sess.token_count_responses[idx] if idx < len(sess.token_count_responses) else None
+        if entry is None:
+            raw = json.dumps({"input_tokens": 128}).encode("utf-8")
+        else:
+            delay_s, raw = entry
+            if delay_s > 0.0:
+                time.sleep(delay_s)
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(raw)))
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        handler.close_connection = True
+        try:
+            handler.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
     def _handle_messages(self, handler: BaseHTTPRequestHandler, sess: SessionSpec) -> None:

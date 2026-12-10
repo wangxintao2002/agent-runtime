@@ -43,6 +43,7 @@ from runtime.cgroup_manager import parse_cpu_range  # noqa: E402
 from runtime.claude_gateway import (  # noqa: E402
     AgentOSClaudeGateway,
     SessionSpec,
+    build_recorded_token_counts,
     build_recorded_turns,
     build_scripted_turns,
 )
@@ -323,12 +324,14 @@ def run_corpus_trial(
                 ws, tmp_d, task_env = exp2_runner.stage_workspace(sp, work_root, ret_pool.url)
                 sid = f"c_{idx:02d}_{sp.family}"
                 turns = build_recorded_turns(sp.source_dir, ws, delay_scale=delay_scale)
+                tc_resps = build_recorded_token_counts(sp.source_dir, delay_scale=delay_scale)
                 sess_spec = SessionSpec(
                     session_id=sid,
                     agent_id=f"{sp.family}_{idx:02d}",
                     task_group=sp.family,
                     turns=turns,
                     delay_scale=delay_scale,
+                    token_count_responses=tc_resps,
                 )
                 sess_url = gw.register_session(sess_spec)
                 settings_p = work_root / "settings.json"
